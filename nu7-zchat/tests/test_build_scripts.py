@@ -69,6 +69,8 @@ class Sandbox:
         self.bin = self.root / "bin"
         self.make_ndk(self.root / "android-sdk/ndk" / NDK_VERSION, NDK_VERSION)
         self.make_fake_tools()
+        write(self.sdk / "nu7-zchat/check_vendored.sh",
+              f"#!/bin/sh\necho check_vendored >>'{self.calls}'\nexit ${{STUB_VENDORED_RC:-0}}\n", 0o755)
         git(self.sdk, "init", "-q")
         git(self.sdk, "-c", "user.email=t@t", "-c", "user.name=t", "add", "-A")
         git(self.sdk, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "c1")
@@ -83,6 +85,14 @@ class Sandbox:
         tc = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
         for clang in ("aarch64-linux-android27-clang", "aarch64-linux-android27-clang++"):
             write(tc / clang, "#!/bin/sh\necho 'fake clang version 1'\n", 0o755)
+        # llvm-readelf: 16 KB LOAD segments, no symbols, and the NEEDED entries named in $FAKE_NEEDED.
+        write(tc / "llvm-readelf", """#!/usr/bin/env bash
+            case "$*" in
+              *-lW*) echo "  LOAD 0x0 0x0 0x0 0x1 0x1 R E 0x4000" ;;
+              *-dW*) for n in ${FAKE_NEEDED:-libc.so}; do echo " 0x1 (NEEDED) Shared library: [$n]"; done ;;
+            esac
+            """.replace("            ", ""), 0o755)
+        write(tc / "llvm-strings", "#!/bin/sh\nexit 0\n", 0o755)
         return ndk
 
     def make_fake_tools(self):
@@ -153,6 +163,17 @@ class BuildSoTest(unittest.TestCase):
         self.assertNotIn("cargo +", self.box.calls_text())
         self.assertIn(NDK_VERSION, r.stdout + r.stderr)
 
+    def test_check_vendored_runs_before_cargo_and_stops_the_build(self):
+        r = self.box.run(["nu7-zchat/build_so.sh", "arm64-v8a", str(self.box.root / "out")])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        calls = self.box.calls_text()
+        self.assertIn("check_vendored", calls)
+        self.assertLess(calls.index("check_vendored"), calls.index("cargo +"))
+        self.box.calls.unlink()
+        r = self.box.run(["nu7-zchat/build_so.sh", "arm64-v8a", str(self.box.root / "out2")], STUB_VENDORED_RC=1)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("cargo +", self.box.calls_text())
+
     def test_the_effective_cargo_home_is_remapped(self):
         cargo_home = self.box.root / "cargo-home"
         r = self.box.run(["nu7-zchat/build_so.sh", "arm64-v8a", str(self.box.root / "out")], CARGO_HOME=cargo_home)
@@ -200,10 +221,15 @@ class BuildAarTest(unittest.TestCase):
     def tearDown(self):
         self.box.close()
 
-    def write_so_dir(self, head):
+    def write_so_dir(self, head, dirty="no", wrong_hash_abi=None):
+        import hashlib
         for abi in ("arm64-v8a", "armeabi-v7a", "x86", "x86_64"):
-            write(self.so_dir / abi / "libzcashwalletsdk.so", f"so {abi}\n")
-            write(self.so_dir / abi / "build-info.txt", f"abi={abi}\nsdk_head={head} dirty=no\n")
+            so = write(self.so_dir / abi / "libzcashwalletsdk.so", f"so {abi}\n")
+            digest = hashlib.sha256(so.read_bytes()).hexdigest()
+            if abi == wrong_hash_abi:
+                digest = "0" * 64
+            write(self.so_dir / abi / "build-info.txt",
+                  f"abi={abi}\nsdk_head={head} dirty={dirty}\nso_sha256={digest} bytes={so.stat().st_size}\n")
 
     def build_aar(self, version, *tasks):
         return self.box.run(["nu7-zchat/build_aar.sh", version, str(self.repo), str(self.so_dir), *tasks])
@@ -229,6 +255,18 @@ class BuildAarTest(unittest.TestCase):
         r = self.build_aar("3.0.0-nu7-zchat.4", ":sdk-lib:publishToMavenLocal")
         self.assertFalse((self.repo / "SHA256SUMS-3.0.0-nu7-zchat.4").exists(), r.stdout)
         self.assertFalse((self.repo / "BUILD-INFO-3.0.0-nu7-zchat.4.txt").exists(), r.stdout)
+
+    def test_libraries_from_a_dirty_tree_are_refused(self):
+        self.write_so_dir(git(self.box.sdk, "rev-parse", "HEAD"), dirty="yes")
+        r = self.build_aar("3.0.0-nu7-zchat.4")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("gradlew", self.box.calls_text())
+
+    def test_a_library_that_is_not_the_one_build_so_recorded_is_refused(self):
+        self.write_so_dir(git(self.box.sdk, "rev-parse", "HEAD"), wrong_hash_abi="x86")
+        r = self.build_aar("3.0.0-nu7-zchat.4")
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertNotIn("gradlew", self.box.calls_text())
 
     def test_libraries_built_from_another_commit_are_refused(self):
         self.write_so_dir("0" * 40)
@@ -297,6 +335,29 @@ class SoConstantsTest(unittest.TestCase):
     def test_all_constants_present_pass(self):
         r = self.run_on(fake_elf(62, *self.nu7(), struct.pack("<I", 3_590_000)))
         self.assertEqual(r.returncode, 0, r.stdout)
+
+
+class VerifySoNeededTest(unittest.TestCase):
+    """verify_so.sh: every NEEDED entry is on the allow-list of the .3 libraries (libc, libdl, liblog, libm)."""
+
+    def setUp(self):
+        self.box = Sandbox()
+        self.so = write(self.box.root / "lib.so", "not a real library\n")
+
+    def tearDown(self):
+        self.box.close()
+
+    def verify(self, needed):
+        return self.box.run(["bash", "nu7-zchat/verify_so.sh", str(self.so)], FAKE_NEEDED=needed)
+
+    def test_the_libraries_of_3_pass(self):
+        r = self.verify("libdl.so liblog.so libm.so libc.so")
+        self.assertNotIn("FAIL: NEEDED", r.stdout)
+
+    def test_any_other_needed_library_fails(self):
+        r = self.verify("libdl.so liblog.so libm.so libc.so libz.so")
+        self.assertIn("FAIL: NEEDED libz.so", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
 
 
 class SoSourcesTest(unittest.TestCase):
