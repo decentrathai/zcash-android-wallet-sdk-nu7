@@ -176,8 +176,9 @@ fn wallet_db<P: Parameters>(
 
 /// How long a wallet connection waits for another connection's write lock before SQLite reports
 /// "database is locked" (ZC-3025). The synchronizer commits scanned blocks on its own connection;
-/// with SQLite's default of 0, a send or any other JNI write that meets such a commit failed at
-/// once. 15 s, as `migration.rs` uses for its connections.
+/// rusqlite gives a new connection a 5 s busy timeout, so a send or any other JNI write that met a
+/// commit lasting longer failed. 15 s, as `migration.rs` uses for its connections. A timeout does
+/// not help when our transaction has read first and then needs the write lock (PRO-502).
 const WALLET_DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// Opens the wallet database the way `WalletDb::for_path` does (the `rarray` module loaded), with

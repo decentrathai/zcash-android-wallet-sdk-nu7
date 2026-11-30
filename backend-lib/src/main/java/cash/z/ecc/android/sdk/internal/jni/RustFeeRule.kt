@@ -20,6 +20,8 @@ object RustFeeRule {
     /**
      * Returns the fee in zatoshis that the rule charges for [logicalActions] logical actions at [targetHeight] on
      * the network [networkId] (0 testnet, 1 mainnet). Throws for a negative count, an invalid height or network.
+     * [targetHeight] is the height of the next transaction (network tip + 1). Like any fee computation, the first
+     * call freezes the legacy override at `false` if [setLegacyFeeOverride] was not called before.
      */
     @JvmStatic
     external fun conventionalFee(

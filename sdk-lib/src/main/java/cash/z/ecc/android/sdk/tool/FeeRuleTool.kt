@@ -14,16 +14,27 @@ import cash.z.ecc.android.sdk.model.Zatoshi
  */
 interface FeeRuleTool {
     /**
-     * Sets the process-wide legacy-fee override. Call it once, before the first Synchronizer; calling it again with
-     * the same value is allowed. The first fee computation freezes the override at `false`.
+     * Sets the process-wide legacy-fee override. Call it once, from `Application.onCreate`, before anything computes
+     * a fee (the first Synchronizer, a proposal, or [conventionalFee]); calling it again with the same value is
+     * allowed.
      *
-     * @return `true` when the override now equals [legacy]; `false` when another value was already in effect.
+     * Any fee computation of the native rule, including [conventionalFee], freezes the override at `false` when it
+     * was not set before. A later call with `true` then changes nothing and returns `false`.
+     *
+     * @return `true` when the override now equals [legacy]; `false` when another value is in effect. An app must
+     * treat `false` as a failed fee check and pause paid sends: its own fee figures would not match the native rule.
      */
     suspend fun setLegacyFeeOverride(legacy: Boolean): Boolean
 
     /**
      * The fee the native rule charges for [logicalActions] logical actions at [targetHeight] on [network], for
-     * comparing the app's own fee figures with the library's.
+     * comparing the app's own fee figures with the library's (the fee read-back).
+     *
+     * [targetHeight] is the height the next transaction is built for: pass the network's chain tip + 1, not the
+     * wallet's last synced height, which can lie below the fee-reduction height (mainnet 3,590,000) while the
+     * wallet catches up and would then read back the old price.
+     *
+     * Calling it before [setLegacyFeeOverride] freezes the override at `false` (see there).
      */
     suspend fun conventionalFee(
         network: ZcashNetwork,
