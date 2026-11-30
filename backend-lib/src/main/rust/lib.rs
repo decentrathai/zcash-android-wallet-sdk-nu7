@@ -4392,7 +4392,7 @@ mod tests {
                         Some(PoolMeta::new(1, funding)),
                         Some(PoolMeta::new(1, funding)),
                         Some(PoolMeta::new(0, Zatoshis::ZERO)),
-                        receivers.clone(),
+                        receivers,
                     ),
                 )
                 .unwrap_or_else(|e| panic!("{funded_by}: quote failed: {e:?}"));

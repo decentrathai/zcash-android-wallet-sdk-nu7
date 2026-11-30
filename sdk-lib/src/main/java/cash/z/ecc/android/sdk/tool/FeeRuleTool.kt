@@ -3,8 +3,8 @@ package cash.z.ecc.android.sdk.tool
 import cash.z.ecc.android.sdk.internal.jni.RustBackend
 import cash.z.ecc.android.sdk.internal.jni.RustFeeRule
 import cash.z.ecc.android.sdk.model.BlockHeight
-import cash.z.ecc.android.sdk.model.ZcashNetwork
 import cash.z.ecc.android.sdk.model.Zatoshi
+import cash.z.ecc.android.sdk.model.ZcashNetwork
 
 /**
  * ZChat (ZIP 2009 lower fee): the fee rule of the native library.

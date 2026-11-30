@@ -83,6 +83,9 @@ fn schema() -> String {
     out
 }
 
+// The Revision 2 encoders are what this test compares between .3 and .4 (both encode with
+// zcash_keys 0.17); the app never sees these strings (backend-lib/clippy.toml, r0.rs).
+#[allow(clippy::disallowed_methods)]
 fn keys() -> String {
     let seeds: [(&str, Vec<u8>); 3] = [
         ("zeros32", vec![0u8; 32]),
