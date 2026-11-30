@@ -1,0 +1,31 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 7e59a526..52379b56 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -166,7 +166,7 @@ version = "0.4"
+ optional = true
+ 
+ [dependencies.arti-client]
+-version = "0.43"
++version = "0.48"
+ features = [
+     "compression",
+     "rustls",
+@@ -223,7 +223,7 @@ optional = true
+ version = "0.11"
+ 
+ [dependencies.fs-mistrust]
+-version = "0.14"
++version = "0.16"
+ optional = true
+ 
+ [dependencies.futures-util]
+@@ -383,7 +383,7 @@ optional = true
+ default-features = false
+ 
+ [dependencies.tor-rtcompat]
+-version = "0.43"
++version = "0.48"
+ optional = true
+ 
+ [dependencies.tower]

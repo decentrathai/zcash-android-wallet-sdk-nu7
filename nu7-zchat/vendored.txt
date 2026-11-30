@@ -2,3 +2,4 @@
 # <name> <version> <sha256 of the crates.io .crate = the Cargo.lock checksum at a99a745e> <patch file or ->
 # Checked by nu7-zchat/check_vendored.sh: release bytes + this patch, nothing else.
 zcash_primitives 0.31.0 50ad9ffda3d83c35e401b2f914980762f201ab40525cb0aab67b8d91e180e7df nu7-zchat/patches/zcash_primitives-0.31.0-zip2009.patch
+zcash_client_backend 0.25.0 27228f279facfd6b9dd015cea88538020c30f87c8a4aa59e8ed85808d81febb5 nu7-zchat/patches/zcash_client_backend-0.25.0-arti-0.48.patch

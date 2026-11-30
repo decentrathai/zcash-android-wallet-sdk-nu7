@@ -103,11 +103,12 @@ dlopen2 = "0.8"
 libc = "0.2"
 
 # Tor
-fs-mistrust = "0.14"
-tor-rtcompat = "0.43"
+fs-mistrust = "0.16"
+tor-rtcompat = "0.48"
 rust_decimal = { version = "1", default-features = false, features = ["c-repr"] }
-# - The "static" feature is required for the "compression" default feature of arti-client.
-xz2 = { version = "0.1", features = ["static"] }
+# - The "static" feature is required for the "compression" default feature of arti-client. From
+#   arti 0.48 tor-dirclient uses liblzma (which also links "lzma"), so xz2 would conflict.
+liblzma = { version = "0.4", features = ["static"] }
 
 # Shielded voting -- DISABLED on this branch.
 #
@@ -209,3 +210,6 @@ exclude = ["vendor"]
 # ZChat .4: crates.io releases vendored byte for byte under vendor/ (nu7-zchat/vendored.txt names each
 # with its .crate SHA-256 and its patch file; nu7-zchat/check_vendored.sh proves release + patch, nothing else).
 zcash_primitives = { path = "vendor/zcash_primitives-0.31.0" }
+# ZC-3023 (owner W-291): arti-client 0.48 (TROVE-2026-047, bandwidth-weights fix); the patch changes only
+# the arti-client, tor-rtcompat and fs-mistrust version lines of the release's Cargo.toml.
+zcash_client_backend = { path = "vendor/zcash_client_backend-0.25.0" }
