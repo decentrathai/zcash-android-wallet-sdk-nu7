@@ -2198,10 +2198,11 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_setTransa
     unwrap_exc_or(&mut env, res, ())
 }
 
-/// ZC-2629 (plan v3 D2): the change dust threshold. The ZIP 2009 fee rule charges 1,000 per action,
-/// but change below 5,000 stays refused; the threshold is set here rather than inherited from the
-/// rule's marginal fee, so a later change of the rule cannot move it.
-const ZCHAT_CHANGE_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(5_000);
+/// ZC-2629 (plan v3 D2, addendum K): the change dust threshold. The ZIP 2009 fee rule charges 1,000
+/// per action, but change below 5,001 is refused: input selection treats a note worth 5,000 or less
+/// (the marginal fee) as uneconomic, so change of exactly 5,000 would be stranded. Set here rather
+/// than inherited from the rule's marginal fee, so a later change of the rule cannot move it.
+const ZCHAT_CHANGE_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(5_001);
 
 fn zchat_dust_output_policy() -> DustOutputPolicy {
     DustOutputPolicy::new(DustAction::Reject, Some(ZCHAT_CHANGE_DUST_THRESHOLD))
