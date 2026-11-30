@@ -4181,6 +4181,44 @@ mod tests {
         assert!(matches!(policy.action(), DustAction::Reject));
     }
 
+    /// ZC-3025: a send failed with "database is locked" when the synchronizer committed first.
+    /// `open_wallet_db` must wait while another connection holds the exclusive lock of a long
+    /// commit (here 6 s) instead of failing. rusqlite gives every new connection a 5 s busy timeout
+    /// (not SQLite's 0), so the old connection failed only for commits longer than 5 s; the wallet
+    /// connection now waits up to 15 s, as the `migration.rs` connections do.
+    ///
+    /// Not covered, and not fixable by a timeout (registered, PRO-502): a transaction of ours that
+    /// has already read and then needs the write lock while another connection holds RESERVED
+    /// (`BEGIN IMMEDIATE`) gets SQLITE_BUSY at once; SQLite skips the busy handler there because
+    /// waiting could deadlock.
+    #[test]
+    fn wallet_db_waits_for_a_concurrent_writer() {
+        use std::time::Duration;
+        use zcash_client_backend::data_api::WalletWrite;
+
+        let dir = std::env::temp_dir().join(format!("zc3025-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("data.sqlite");
+        let _ = std::fs::remove_file(&path);
+        {
+            let mut db = open_wallet_db(&path, MainNetwork).unwrap();
+            zcash_client_sqlite::wallet::init::init_wallet_db(&mut db, None).unwrap();
+        }
+
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(6));
+            other.execute_batch("COMMIT").unwrap();
+        });
+
+        let mut db = open_wallet_db(&path, MainNetwork).unwrap();
+        let result = db.update_chain_tip(BlockHeight::from_u32(3_600_000));
+        writer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     /// ZC-2629 (plan v3 FEE-13): the fee the app reads back at Synchronizer start
     /// (`RustFeeRule.conventionalFee`) is the shipped rule's fee for that many actions at that
     /// height.
