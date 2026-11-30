@@ -2,10 +2,10 @@
 # check_vendored.sh [--crate <name>] — proves every crate under backend-lib/vendor/ is the crates.io release
 # named in nu7-zchat/vendored.txt plus exactly its committed patch, and nothing else.
 #
-# For each line "<name> <version> <sha256 of the .crate> <patch file or ->" of vendored.txt:
+# For each line "<name> <version> <patch file or ->" of vendored.txt:
 #   1. take <name>-<version>.crate from the cargo registry cache (or download it from static.crates.io);
-#   2. its SHA-256 must equal the recorded one, which is the checksum crates.io and the .3 Cargo.lock
-#      (a99a745e) give for that release;
+#   2. its SHA-256 must equal the one VENDORED-SHA256SUMS records for "<name>-<version>.crate", which is the
+#      checksum crates.io and the .3 Cargo.lock (a99a745e) give for that release;
 #   3. extract it, apply the patch file (if any) with `patch -p1`, and compare the result with
 #      backend-lib/vendor/<name>-<version>/ byte for byte (`diff -r`, which also catches added or missing files).
 # Exit 0 when every crate matches; 1 on any difference; 2 on a usage or download error. Light and read-only.
@@ -13,6 +13,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 MANIFEST=${VENDORED_MANIFEST:-$HERE/vendored.txt}
+SUMS=${VENDORED_SUMS:-$HERE/VENDORED-SHA256SUMS}
 VENDOR=${VENDORED_DIR:-$ROOT/backend-lib/vendor}
 only=""
 if [ "${1:-}" = "--crate" ]; then only=${2:?usage: check_vendored.sh [--crate <name>]}; fi
@@ -21,8 +22,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fail=0
 seen=0
-while read -r name version sum patchfile; do
+while read -r name version patchfile; do
   case "$name" in ''|'#'*) continue ;; esac
+  sum=$(awk -v f="$name-$version.crate" '$2 == f {print $1}' "$SUMS")
+  [ -n "$sum" ] || { echo "FAIL: no SHA-256 for $name-$version.crate in $SUMS"; fail=1; continue; }
   [ -n "$only" ] && [ "$name" != "$only" ] && continue
   seen=$((seen + 1))
   crate=$(ls "$CARGO_HOME"/registry/cache/*/"$name-$version.crate" 2>/dev/null | head -1 || true)
