@@ -163,6 +163,11 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 - Not covered by these: the JNI call from Kotlin (`RustUnifiedEncoding.toRevision0` is tested in Rust, and its
   export is checked in each library, but no instrumented test calls it on a device), and the SDK's own
   `androidTest` suites, which need a device or emulator.
+- FEE-6 (`backend-lib/tests/fee6_schema_and_keys.rs`): `.4` keeps `.3`'s wallet database and keys. The test
+  compares the `schemer_migrations` UUIDs and `sqlite_master` of a fresh wallet database and, for three constant
+  test seeds, mainnet and testnet, accounts 0 and 1, the UFVK, UIVK, default unified, Sapling, Orchard and
+  transparent addresses (8-byte SHA-256 prefixes) with `tests/golden/fee6_nu7-zchat-3.txt`. That file was
+  written by the same test run on a checkout of `a99a745e` (the `.3` commit) with `FEE6_WRITE_GOLDEN=<path>`.
 - `groundtruth-016/` derives the reference digests in `backend-lib/src/main/rust/test_vectors.rs` with the crate
   versions of SDK 3.0.0's lock (`cargo run -- <path to sdk-incubator-lib/.../fixture/WalletFixture.kt>`).
 
