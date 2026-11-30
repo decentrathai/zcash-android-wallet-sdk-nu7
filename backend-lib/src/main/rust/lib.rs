@@ -4294,6 +4294,227 @@ mod tests {
         }
     }
 
+    /// ZC-2629 (Fable review of .4): the quote of the production change strategy
+    /// (`zip317_helper`: MultiOutputChangeStrategy with `zchat_dust_output_policy`) equals the fee
+    /// the transaction builder charges for the same shape (`build_for_pczt` balances only at the
+    /// exact fee), for an Orchard-funded and a Sapling-funded message (two 1,000 Ironwood outputs)
+    /// at a mainnet height after 3,590,000, change outputs included in the pools the quote names.
+    #[test]
+    fn production_quote_equals_built_fee_for_orchard_and_sapling_funding() {
+        use incrementalmerkletree::{Hashable, Level, MerklePath, Position};
+        use std::convert::Infallible;
+        use zcash_client_backend::{
+            data_api::{
+                AccountMeta, ChangeReceivers, PoolMeta,
+                anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
+                testing::MockWalletDb,
+                wallet::TargetHeight,
+            },
+            fees::{ChangeStrategy, orchard as orchard_fees, sapling as sapling_fees},
+        };
+        use zcash_primitives::transaction::builder::{BuildConfig, Builder};
+        use zcash_protocol::{PoolType, memo::MemoBytes};
+
+        struct In(Zatoshis);
+        impl orchard_fees::InputView<u32> for In {
+            fn note_id(&self) -> &u32 {
+                &0
+            }
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+        impl sapling_fees::InputView<u32> for In {
+            fn note_id(&self) -> &u32 {
+                &0
+            }
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+        struct Out(Zatoshis);
+        impl orchard_fees::OutputView for Out {
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+
+        let height = BlockHeight::from_u32(3_600_000);
+        let branch = BranchId::for_height(&MainNetwork, height);
+        let orchard_version =
+            bundle_version_for_branch(branch, orchard::ValuePool::Orchard).unwrap();
+        let ironwood_version =
+            bundle_version_for_branch(branch, orchard::ValuePool::Ironwood).unwrap();
+        let usk =
+            UnifiedSpendingKey::from_seed(&MainNetwork, &[0; 32], zip32::AccountId::ZERO).unwrap();
+        let ufvk = usk.to_unified_full_viewing_key();
+        let receivers = ChangeReceivers::from_uivk(&ufvk.to_unified_incoming_viewing_key());
+        let orchard_fvk = ufvk.orchard().unwrap().clone();
+        let orchard_addr = orchard_fvk.address_at(0u32, orchard::keys::Scope::External);
+        let sapling_dfvk = ufvk.sapling().unwrap().clone();
+        let (_, sapling_addr) = sapling_dfvk.default_address();
+        let payments = [
+            Out(Zatoshis::const_from_u64(1_000)),
+            Out(Zatoshis::const_from_u64(1_000)),
+        ];
+        let funding = Zatoshis::const_from_u64(100_000);
+
+        for funded_by in ["orchard", "sapling"] {
+            let (strategy, _) = zip317_helper::<MockWalletDb>(None);
+            let inputs = [In(funding)];
+            let none: [In; 0] = [];
+            let (sapling_in, orchard_in): (&[In], &[In]) = if funded_by == "sapling" {
+                (&inputs, &none)
+            } else {
+                (&none, &inputs)
+            };
+            let balance = strategy
+                .compute_balance::<_, u32>(
+                    &MainNetwork,
+                    TargetHeight::from(height),
+                    BlockHeight::from_u32(3_599_990),
+                    &PoolMigrationParams::new(
+                        zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                        AnchorRetentionInterval::ZIP_318,
+                    ),
+                    &[] as &[std::convert::Infallible],
+                    &[] as &[transparent::bundle::TxOut],
+                    &(
+                        ::sapling::builder::BundleType::DEFAULT,
+                        sapling_in,
+                        &[] as &[Infallible],
+                    ),
+                    &(orchard_version, orchard_in, &[] as &[Infallible]),
+                    &(ironwood_version, &[] as &[In], &payments[..]),
+                    None,
+                    &AccountMeta::new(
+                        Some(PoolMeta::new(1, funding)),
+                        Some(PoolMeta::new(1, funding)),
+                        Some(PoolMeta::new(0, Zatoshis::ZERO)),
+                        receivers.clone(),
+                    ),
+                )
+                .unwrap_or_else(|e| panic!("{funded_by}: quote failed: {e:?}"));
+            let quoted = u64::from(balance.fee_required());
+
+            // Build the same shape: one spend of `funding`, the two payments, the quoted change.
+            let mut sapling_anchor = None;
+            let mut orchard_anchor = Some(orchard::Anchor::empty_tree());
+            let sapling_note = ::sapling::Note::from_parts(
+                sapling_addr,
+                ::sapling::value::NoteValue::from_raw(u64::from(funding)),
+                ::sapling::Rseed::AfterZip212([3; 32]),
+            );
+            let sapling_path = MerklePath::<::sapling::Node, 32>::from_parts(
+                (0..32)
+                    .map(|i| ::sapling::Node::empty_root(Level::from(i)))
+                    .collect(),
+                Position::from(0u64),
+            )
+            .unwrap();
+            let rho = orchard::note::Rho::from_bytes(&[1; 32]).unwrap();
+            let rseed = (0u8..=255)
+                .find_map(|b| orchard::note::RandomSeed::from_bytes([b; 32], &rho).into_option())
+                .unwrap();
+            let orchard_note = orchard::Note::from_parts(
+                orchard_addr,
+                orchard::value::NoteValue::from_raw(u64::from(funding)),
+                rho,
+                rseed,
+                orchard::note::NoteVersion::V2,
+            )
+            .unwrap();
+            let zero = orchard::tree::MerkleHashOrchard::from_bytes(&[0; 32]).unwrap();
+            let orchard_path = orchard::tree::MerklePath::from_parts(0, [zero; 32]);
+            if funded_by == "sapling" {
+                sapling_anchor = Some(::sapling::Anchor::from(
+                    sapling_path.root(::sapling::Node::from_cmu(&sapling_note.cmu())),
+                ));
+            } else {
+                orchard_anchor = Some(orchard_path.root(
+                    orchard::note::ExtractedNoteCommitment::from(orchard_note.commitment()),
+                ));
+            }
+            let mut builder = Builder::new(
+                MainNetwork,
+                height,
+                BuildConfig::Standard {
+                    sapling_anchor,
+                    orchard_anchor,
+                    ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                    orchard_padding: BundlePadding::DEFAULT,
+                    ironwood_padding: BundlePadding::DEFAULT,
+                },
+            );
+            if funded_by == "sapling" {
+                builder
+                    .add_sapling_spend::<Infallible>(
+                        sapling_dfvk.fvk().clone(),
+                        sapling_note,
+                        sapling_path,
+                    )
+                    .unwrap();
+            } else {
+                builder
+                    .add_orchard_spend::<Infallible>(
+                        orchard_fvk.clone(),
+                        orchard_note,
+                        orchard_path,
+                    )
+                    .unwrap();
+            }
+            for p in &payments {
+                builder
+                    .add_ironwood_output::<Infallible>(None, orchard_addr, p.0, MemoBytes::empty())
+                    .unwrap();
+            }
+            for change in balance.proposed_change() {
+                match change.output_pool() {
+                    PoolType::Shielded(ShieldedPool::Sapling) => builder
+                        .add_sapling_output::<Infallible>(
+                            None,
+                            sapling_addr,
+                            change.value(),
+                            MemoBytes::empty(),
+                        )
+                        .unwrap(),
+                    // After Ironwood an Orchard bundle takes only wallet-controlled change.
+                    PoolType::Shielded(ShieldedPool::Orchard) => builder
+                        .add_orchard_change_output::<Infallible>(
+                            orchard_fvk.clone(),
+                            None,
+                            orchard_fvk.address_at(0u32, orchard::keys::Scope::Internal),
+                            change.value(),
+                            MemoBytes::empty(),
+                        )
+                        .unwrap(),
+                    PoolType::Shielded(ShieldedPool::Ironwood) => builder
+                        .add_ironwood_output::<Infallible>(
+                            None,
+                            orchard_addr,
+                            change.value(),
+                            MemoBytes::empty(),
+                        )
+                        .unwrap(),
+                    other => panic!("{funded_by}: unexpected change pool {other:?}"),
+                }
+            }
+            let built = u64::from(builder.get_fee(&StandardFeeRule::Zip317).unwrap());
+            builder
+                .build_for_pczt(crate::rng::OsRng, &StandardFeeRule::Zip317)
+                .unwrap_or_else(|e| panic!("{funded_by}: build failed: {e:?}"));
+            assert_eq!(
+                quoted, built,
+                "{funded_by}: quote {quoted} vs built {built}"
+            );
+            assert_eq!(quoted % 1_000, 0, "{funded_by}: {quoted}");
+            assert!(
+                quoted < 10_000,
+                "{funded_by}: still the old price: {quoted}"
+            );
+        }
+    }
+
     /// ZC-3025: a send failed with "database is locked" when the synchronizer committed first.
     /// `open_wallet_db` must wait while another connection holds the exclusive lock of a long
     /// commit (here 6 s) instead of failing. rusqlite gives every new connection a 5 s busy timeout
