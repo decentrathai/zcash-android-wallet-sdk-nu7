@@ -30,9 +30,16 @@
 #
 # Needs JDK 17, the Android SDK at $ANDROID_HOME with NDK ANDROID_NDK_VERSION (platform 36 is fetched by the
 # Android Gradle Plugin if missing and the SDK licences are accepted) and network access for Gradle dependencies.
+#
+# Refuses (ZC-724): a version other than 3.0.0-nu7-zchat.<n> (a path or a name with / or .. would end up in Gradle
+# and in the repository layout); libraries in <so-dir> whose build-info.txt names another commit than this
+# checkout's HEAD. It writes SHA256SUMS/BUILD-INFO only when every artifact in the repository was published from
+# this HEAD by this script (a stamp per artifact under <maven-repo-dir>/.nu7-build-stamps/<version>/), never over
+# artifacts that an earlier run built from another commit.
 set -euo pipefail
 USAGE='usage: build_aar.sh <version> <maven-repo-dir> <so-dir> [gradle task ...]'
 VERSION=${1:?$USAGE}
+[[ $VERSION =~ ^3\.0\.0-nu7-zchat\.[0-9]+$ ]] || { echo "refused version '$VERSION': expected 3.0.0-nu7-zchat.<n>" >&2; exit 2; }
 REPO=$(mkdir -p "${2:?$USAGE}" && cd "$2" && pwd)
 SO_DIR=$(cd "${3:?$USAGE}" && pwd)
 shift 3
@@ -63,6 +70,13 @@ head_line() {
   echo "sdk_head=$(git -C "$SDK" rev-parse HEAD) dirty=$([ -n "$(git -C "$SDK" status --porcelain)" ] && echo yes || echo no)"
 }
 HEAD_LINE=$(head_line)   # before Gradle runs: what the artifacts are built from
+HEAD_SHA=$(git -C "$SDK" rev-parse HEAD)
+for abi in "${ABIS[@]}"; do
+  so_head=$(sed -n 's/^sdk_head=\([0-9a-f]*\).*/\1/p' "$SO_DIR/$abi/build-info.txt" 2>/dev/null || true)
+  [ "$so_head" = "$HEAD_SHA" ] ||
+    { echo "refused: $SO_DIR/$abi was built from '${so_head:-unknown}', this checkout is $HEAD_SHA" >&2; exit 2; }
+done
+SO_LINE=$(for abi in "${ABIS[@]}"; do sha256sum "$SO_DIR/$abi/libzcashwalletsdk.so" | cut -d' ' -f1; done | tr '\n' ' ')
 
 JNI=$SDK/backend-lib/build/rustJniLibs/android
 for abi in "${ABIS[@]}"; do
@@ -83,6 +97,20 @@ echo "build_aar: version=$VERSION $HEAD_LINE java=$JAVA_VERSION jvmargs=$JVMARGS
   -PZCASH_RELEASE_KEY_ALIAS= -PZCASH_RELEASE_KEY_ALIAS_PASSWORD= \
   -x cargoBuild -x cargoBuildArm -x cargoBuildArm64 -x cargoBuildX86 -x cargoBuildX86_64 \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "${TASKS[@]}"
+
+# Stamp each artifact this run published: the commit and the libraries it was built from.
+STAMPS=$REPO/.nu7-build-stamps/$VERSION
+mkdir -p "$STAMPS"
+for task in "${TASKS[@]}"; do
+  case $task in
+    :lightwallet-client-lib:publishToMavenLocal) artifact=lightwallet-client ;;
+    :backend-lib:publishToMavenLocal) artifact=zcash-android-backend ;;
+    :sdk-lib:publishToMavenLocal) artifact=zcash-android-sdk ;;
+    :sdk-incubator-lib:publishToMavenLocal) artifact=zcash-android-sdk-incubator ;;
+    *) continue ;;
+  esac
+  printf '%s\nso %s\n' "$HEAD_LINE" "$SO_LINE" >"$STAMPS/$artifact"
+done
 
 # Maven Central tasks stage into build/publish/staging, not into $REPO: publish_central.sh checks that staging
 # directory itself, so the local-repository listing below does not apply.
@@ -105,6 +133,14 @@ if [ "$problems" != 0 ]; then
   echo "build_aar: the repository is not complete; SHA256SUMS-$VERSION is written when all four artifacts are built"
   exit 0
 fi
+expected_stamp=$(printf '%s\nso %s\n' "$HEAD_LINE" "$SO_LINE")
+for artifact in lightwallet-client zcash-android-backend zcash-android-sdk zcash-android-sdk-incubator; do
+  if [ "$(cat "$STAMPS/$artifact" 2>/dev/null)" != "$expected_stamp" ]; then
+    echo "build_aar: $artifact in $REPO was not published from $HEAD_LINE with these libraries by this script;" \
+      "rebuild it, no SHA256SUMS-$VERSION written" >&2
+    exit 1
+  fi
+done
 {
   echo "version=$VERSION"
   echo "group=$(echo "$GROUP_PATH" | tr / .)"

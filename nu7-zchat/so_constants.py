@@ -10,7 +10,9 @@ Reads two facts from the bytes of each library (stripped or not; arm64-v8a, arme
     an x86 immediate (four little-endian bytes), as an AArch64 MOVZ/MOVK pair, or as a Thumb-2 MOVW/MOVT pair.
 
 The libraries of SDK 3.0.0 have neither (0 hits for both in all four ABIs), so a hit is not an accident of the
-surrounding data. Mainnet has no NU7 height in this build; when one is set, add it to HEIGHTS.
+surrounding data. The mainnet NU7 height (3,543,405) is checked the same way, and so is the mainnet fee-reduction height of the
+vendored ZIP 317 rule (3,590,000, ZC-2629: 1,000 zatoshis per action from there on). The testnet fee-reduction
+height is the testnet NU7 height (4,465,026), so it has no line of its own.
 
 Prints one line per fact and library; exit 1 if a fact is missing.
 """
@@ -19,7 +21,11 @@ import sys
 
 NU6_3_BRANCH_ID = 0x37A5165B
 NU7_BRANCH_ID = 0x77190AD9
-HEIGHTS = {"testnet NU7 height 4465026": 4_465_026, "mainnet NU7 height 3543405": 3_543_405}
+HEIGHTS = {
+    "testnet NU7 height 4465026": 4_465_026,
+    "mainnet NU7 height 3543405": 3_543_405,
+    "mainnet fee-reduction height 3590000": 3_590_000,
+}
 MACHINES = {183: "aarch64", 40: "arm", 3: "x86", 62: "x86_64"}
 WINDOW = 3  # the second instruction of a pair follows within this many instructions
 
@@ -89,7 +95,7 @@ def main(paths):
             print(f"{path}: {name}: {plain} as data or immediate bytes, {pairs} as instruction pairs")
             failed |= plain + pairs == 0
     if failed:
-        print("FAIL: an NU7 constant is missing")
+        print("FAIL: an NU7 or fee-rule constant is missing")
     return 1 if failed else 0
 
 

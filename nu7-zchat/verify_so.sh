@@ -2,9 +2,10 @@
 # verify_so.sh <libzcashwalletsdk.so> — release-gate facts about one built native library (light, read-only).
 # Works on a build_so.sh output and on the stripped library inside the AAR.
 # Prints: LOAD segment alignment (must all be 0x4000 = 16 KB), the network-upgrade names it carries (must include
-# Nu7), the NU7 branch id and testnet activation height (so_constants.py), the wallet-crate versions seen in
-# remapped source paths, the exported JNI functions (must include RustUnifiedEncoding.toRevision0, which the Kotlin
-# layer calls), NEEDED libraries and size. Exit 1 if a must fails.
+# Nu7), the NU7 branch id, the NU7 heights and the mainnet fee-reduction height (so_constants.py), the wallet-crate
+# versions seen in remapped source paths, that the vendored crates come from backend-lib/vendor (so_sources.py,
+# vendored.txt), the exported JNI functions (must include RustUnifiedEncoding.toRevision0 and the two RustFeeRule
+# functions, which the Kotlin layer calls), NEEDED libraries and size. Exit 1 if a must fails.
 set -u
 SO=${1:?usage: verify_so.sh <so>}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -31,6 +32,10 @@ for want in zcash_client_backend-0.25.0 zcash_client_sqlite-0.23.0 zcash_keys-0.
   echo "$crates" | tr ' ' '\n' | grep -qxF -- "$want" || { echo "FAIL: $want not seen (exact)"; fail=1; }
 done
 echo "$crates" | grep -qE -- '-(pre|rc|alpha|beta)' && { echo "FAIL: a pre-release wallet crate is compiled in"; fail=1; }
+# The crates vendored under backend-lib/vendor (vendored.txt, ZC-2629) must come from there, by path and version,
+# and never from the registry: otherwise the [patch.crates-io] entry, and with it the fee rule, did not apply.
+sources=$(python3 "$HERE/so_sources.py" "$SO") || fail=1
+while IFS= read -r line; do echo "${line#"$SO: "}"; done <<<"$sources"
 git_src=$("$TC/llvm-strings" -n 8 "$SO" | grep -c 'git/checkouts/librustzcash' || true)
 [ "$git_src" = 0 ] || { echo "FAIL: librustzcash sources from a git checkout ($git_src paths)"; fail=1; }
 home_paths=$("$TC/llvm-strings" -n 8 "$SO" | grep -c "$HOME" || true)
@@ -39,8 +44,10 @@ echo "unmapped \$HOME paths: $home_paths"
 # A JNI function that is missing from the library fails only when Kotlin first calls it (UnsatisfiedLinkError).
 jni=$("$TC/llvm-readelf" --dyn-syms -W "$SO" | awk '$4=="FUNC" && $8 ~ /^Java_/ {print $8}')
 echo "exported JNI functions: $(echo "$jni" | grep -c '^Java_')"
-echo "$jni" | grep -qx 'Java_cash_z_ecc_android_sdk_internal_jni_RustUnifiedEncoding_toRevision0' ||
-  { echo "FAIL: RustUnifiedEncoding.toRevision0 is not exported"; fail=1; }
+for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustFeeRule_conventionalFee; do
+  echo "$jni" | grep -qx "Java_cash_z_ecc_android_sdk_internal_jni_$fn" ||
+    { echo "FAIL: ${fn/_/.} is not exported"; fail=1; }
+done
 echo "NEEDED: $("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]' | tr '\n' ' ')"
 echo "size: $(stat -c %s "$SO") bytes; sha256 $(sha256sum "$SO" | cut -c1-16)…"
 exit $fail

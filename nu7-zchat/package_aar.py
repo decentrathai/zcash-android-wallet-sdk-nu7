@@ -69,6 +69,9 @@ def fetch_official(pin):
                 with urllib.request.urlopen(url, timeout=120) as r:
                     dest.write_bytes(r.read())
             digest = sha(dest, "sha256")
+            if name not in pins and PINS_FILE.exists():
+                # ZC-724: an input the pin file does not name would otherwise be accepted unchecked.
+                sys.exit(f"no pin for {name} in {PINS_FILE}")
             if name in pins and pins[name] != digest:
                 sys.exit(f"SHA-256 mismatch for official {name}")
             pins[name] = digest
@@ -141,6 +144,10 @@ def main():
     ap.add_argument("--pin", action="store_true", help="record the official SHA-256 values on first download")
     ap.add_argument("--check-against", help="another repo built from the same inputs; all files must be equal")
     a = ap.parse_args()
+    # ZC-724: the version is a folder name in the repository (and an absolute path would replace the repository
+    # path entirely, so the rmtree below would delete that folder).
+    if not re.fullmatch(r"3\.0\.0-nu7-zchat\.[0-9]+", a.version):
+        sys.exit(f"refused version {a.version!r}: expected 3.0.0-nu7-zchat.<n>")
 
     fetch_official(a.pin)
     repo = pathlib.Path(a.repo)

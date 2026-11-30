@@ -1,11 +1,12 @@
 # NU7 build of the Zcash Android SDK 3.0.0 (ZChat)
 
-This branch (`publish/nu7-zchat-3`, built on `nu7-zchat-3`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
+This branch (`publish/nu7-zchat-4`, built on `publish/nu7-zchat-3`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
 v3.0.0 (MIT) with its native library rebuilt against the NU7 releases of librustzcash and one small Kotlin change
 that goes with it. It is built and used by ZChat. It is **not** an Electric Coin Co. or ZODL release; if the official
 SDK ships NU7 support in time, ZChat moves to it.
 
-Version `3.0.0-nu7-zchat.3` is built from this branch: `zcash-android-backend`, `zcash-android-sdk`,
+Version `3.0.0-nu7-zchat.4` is built from this branch (`.3` from `publish/nu7-zchat-3`; what `.4` adds is
+listed under "Changes in .4" below): `zcash-android-backend`, `zcash-android-sdk`,
 `zcash-android-sdk-incubator` and `lightwallet-client`, each as `.aar`, `.pom`, `.module` and `-sources.jar`. An app
 changes the SDK version and adds the repository that holds these files; no app code changes. (Version `.1` was the
 official 3.0.0 AARs with only the native libraries replaced; `package_aar.py` built it and stays here for that.
@@ -48,6 +49,35 @@ by accident.
 - Unchanged: the public Kotlin API, the JNI functions of 3.0.0 (the libraries export those 121 and `toRevision0`),
   `DEFAULT_TX_EXPIRY_DELTA` (40), ZIP 325 metadata keys.
 
+## Changes in .4
+
+- **ZIP 2009 fee (ZC-2629)**: `zcash_primitives` 0.31.0 is vendored byte for byte under `backend-lib/vendor/`
+  and patched (`patches/zcash_primitives-0.31.0-zip2009.patch`): `zip317::FeeRule::standard()` charges 1,000
+  zatoshis per logical action (2,000 at least) from height 3,590,000 on mainnet and 4,465,026 on testnet (never on
+  regtest), 5,000 below. `marginal_fee()`, `MARGINAL_FEE` and `MINIMUM_FEE` stay 5,000 / 10,000, so dust and
+  uneconomic-input thresholds do not move; the change dust policy is set explicitly to 5,000. A process-wide
+  legacy override (stored once; the first fee computation stores `false`) restores 5,000 per action.
+  New Kotlin API: `cash.z.ecc.android.sdk.tool.FeeRuleTool` (`setLegacyFeeOverride`, `conventionalFee`) over the
+  JNI object `RustFeeRule`. An app pinned back to `.3` must drop its calls to them.
+- **Wallet database busy timeout (ZC-3025)**: the JNI wallet connection waits up to 15 s (rusqlite's default
+  is 5 s) for another connection's commit. Not covered: the lock-upgrade case (PRO-502).
+- **Tor and Choose Server (ZC-3024)**: with Tor on, `FastestServerFetcher` ranks servers by the latency of its
+  Tor calls and fetches no block range directly.
+- **Dependencies (ZC-3022, ZC-3023)**: `zcash_client_backend` 0.25.0 vendored with arti-client 0.48,
+  tor-rtcompat 0.48 and fs-mistrust 0.16 (`patches/zcash_client_backend-0.25.0-arti-0.48.patch`, three version
+  lines); `xz2` replaced by `liblzma` 0.4 (static); lock bumps of rustls 0.23.46, rustls-webpki 0.103.17,
+  webpki-roots 1.0.10, h2 0.4.16, url 2.5.9, ctutils 0.4.4, zstd. `audit_gate.sh` (cargo audit, offline, with the
+  reasoned exceptions of `audit-ignore.txt`) passes.
+- **Vendored crates**: `vendored.txt` names each with the SHA-256 of its crates.io `.crate` (the `.3` lock's
+  checksum) and its patch; `check_vendored.sh` proves each directory is that release plus that patch.
+  `so_sources.py` (run by `verify_so.sh`) proves the library was compiled from them and not from the registry.
+- **Build scripts (ZC-724)**: `build_so.sh` resolves a relative output directory before it changes directory,
+  takes the library from the path cargo reports, refuses an NDK whose revision is not `ANDROID_NDK_VERSION`, and
+  remaps the effective `CARGO_HOME`, `RUSTUP_HOME` and an outside target directory. `build_aar.sh` accepts only
+  `3.0.0-nu7-zchat.<n>`, refuses libraries whose `build-info.txt` names another commit, and writes
+  `SHA256SUMS`/`BUILD-INFO` only when every artifact was published from this commit by this script.
+  `package_aar.py` refuses a version that is not `3.0.0-nu7-zchat.<n>` and an input its pin file lacks.
+
 ## Rebuild
 
 Needs Linux x86_64, rustup, JDK 17, the Android SDK with NDK 27.0.12077973 (`ANDROID_HOME`), Python 3 and network
@@ -63,7 +93,7 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   nu7-zchat/build_so.sh "$abi"
   nu7-zchat/verify_so.sh "nu7-zchat/out/$abi/libzcashwalletsdk.so"
 done
-nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.3 /path/to/maven-repo nu7-zchat/out
+nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.4 /path/to/maven-repo nu7-zchat/out
 ```
 
 - `build_so.sh` mirrors the Gradle `cargo {}` block of `backend-lib/build.gradle.kts` (release profile, API 27,
@@ -71,9 +101,10 @@ nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.3 /path/to/maven-repo nu7-zchat/out
   of the last commit that touches `backend-lib`).
 - `verify_so.sh` checks one library, before or after stripping: 16 KB alignment of every LOAD segment; the
   network-upgrade name tables list `Nu7`; the consensus branch-id table continues with `0x77190ad9` and the testnet
-  and mainnet NU7 heights are compiled in (`so_constants.py`); the wallet crates are exactly the stable releases
+  and mainnet NU7 heights and the mainnet fee-reduction height are compiled in (`so_constants.py`); the vendored
+  crates are compiled from `backend-lib/vendor` (`so_sources.py`); the wallet crates are exactly the stable releases
   named above (any `-pre`, `-rc`, `-alpha` or `-beta` crate fails); no path of the
-  build machine; `RustUnifiedEncoding.toRevision0` is exported. The libraries of the official 3.0.0 AAR fail it.
+  build machine; `RustUnifiedEncoding.toRevision0` and `RustFeeRule.setLegacyFeeOverride`/`conventionalFee` are exported. The libraries of the official 3.0.0 AAR fail it.
 - `build_aar.sh` runs the SDK's own Gradle build once: it publishes the four artifacts into the directory with
   `publishToMavenLocal` and runs the unit tests of `backend-lib` and `sdk-lib`. The libraries are the `build_so.sh`
   outputs; the Android Gradle Plugin strips them (`llvm-strip --strip-unneeded` of the NDK). It writes
@@ -118,10 +149,15 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 
 ## Tests
 
-- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 71 pass, 14 are ignored (the live-wallet
-  migration tests, which need a real wallet database). `cargo clippy --tests --all-features -- -D warnings` is
-  clean; `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`.
-- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 141 tests (`StoredAddressNormalizerTest` is 3 of
+- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 91 pass in five binaries, 14 are ignored
+  (the live-wallet migration tests, which need a real wallet database). The ZIP 2009 tests are
+  `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
+  -D warnings -A deprecated` is clean (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
+  `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`.
+- Scripts and lock policy: `python3 -m unittest discover -s nu7-zchat/tests` (sandboxed, nothing is built);
+  `nu7-zchat/audit_gate.sh`; `nu7-zchat/check_vendored.sh`.
+- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 147 tests (`FeeRuleToolTest` 4 and
+  `FastestServerFetcherTorTest` 2 are new in `.4`; before: 141) (`StoredAddressNormalizerTest` is 3 of
   them) and `:backend-lib:testReleaseUnitTest` 34 tests. One upstream class, `ConversionsTest`, is written for
   JUnit 5 and is not picked up by the module's JUnit 4 runner; that is unchanged from 3.0.0.
 - Not covered by these: the JNI call from Kotlin (`RustUnifiedEncoding.toRevision0` is tested in Rust, and its
@@ -134,7 +170,7 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 
 The SDK and librustzcash are MIT / MIT-or-Apache-2.0. `cargo deny check licenses` with `backend-lib/deny.toml`
 passes on `backend-lib/Cargo.lock` (cargo-deny 0.20.2): every crate is under a licence on its allow list, which has
-no copyleft licence (no GPL, LGPL or AGPL). `THIRD-PARTY-LICENSES.md` lists the 527 crates that reach the four
+no copyleft licence (no GPL, LGPL or AGPL). `THIRD-PARTY-LICENSES.md` lists the 589 crates (with the root crate) that reach the four
 Android targets, with their licence texts; it is generated by cargo-about 0.9.3 with `about.toml` and `about.hbs`:
 
     cargo about generate --locked -c nu7-zchat/about.toml -m backend-lib/Cargo.toml \

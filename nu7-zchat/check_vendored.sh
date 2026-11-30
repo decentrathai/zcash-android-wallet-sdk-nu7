@@ -33,7 +33,7 @@ while read -r name version sum patchfile; do
   fi
   got=$(sha256sum "$crate" | cut -d' ' -f1)
   if [ "$got" != "$sum" ]; then
-    echo "FAIL: $name-$version.crate sha256 $got, expected $sum"; fail=1; continue
+    echo "FAIL: $name-$version.crate sha256 ${got:0:16}…, expected ${sum:0:16}…"; fail=1; continue
   fi
   mkdir -p "$work/x"
   tar -xzf "$crate" -C "$work/x"
@@ -48,7 +48,7 @@ while read -r name version sum patchfile; do
     echo "FAIL: $VENDOR/$name-$version missing"; fail=1; continue
   fi
   if diff -r "$expected" "$VENDOR/$name-$version" >"$work/diff.txt"; then
-    echo "OK: $name-$version = crates.io release (sha256 $sum)$label"
+    echo "OK: $name-$version = crates.io release (sha256 ${sum:0:16}…)$label"
   else
     echo "FAIL: $name-$version differs from the release$label:"
     sed 's/^/  /' "$work/diff.txt" | head -40
