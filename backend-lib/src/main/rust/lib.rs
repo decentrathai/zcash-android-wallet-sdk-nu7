@@ -171,10 +171,30 @@ fn wallet_db<P: Parameters>(
     params: P,
     db_data: JString,
 ) -> anyhow::Result<WalletDb<rusqlite::Connection, P, SystemClock, OsRng>> {
+    open_wallet_db(&path_from_jni(env, db_data)?, params)
+}
+
+/// How long a wallet connection waits for another connection's write lock before SQLite reports
+/// "database is locked" (ZC-3025). The synchronizer commits scanned blocks on its own connection;
+/// with SQLite's default of 0, a send or any other JNI write that meets such a commit failed at
+/// once. 15 s, as `migration.rs` uses for its connections.
+const WALLET_DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Opens the wallet database the way `WalletDb::for_path` does (the `rarray` module loaded), with
+/// [`WALLET_DB_BUSY_TIMEOUT`] and the anchor grid of `params`' network.
+fn open_wallet_db<P: Parameters>(
+    path: &std::path::Path,
+    params: P,
+) -> anyhow::Result<WalletDb<rusqlite::Connection, P, SystemClock, OsRng>> {
+    let conn = rusqlite::Connection::open(path)
+        .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))?;
+    rusqlite::vtab::array::load_module(&conn)
+        .map_err(|e| anyhow!("Error loading SQLite array module: {}", e))?;
+    conn.busy_timeout(WALLET_DB_BUSY_TIMEOUT)
+        .map_err(|e| anyhow!("Error setting the wallet database busy timeout: {}", e))?;
     let retention_interval = anchor_retention_interval(params.network_type());
-    WalletDb::for_path(path_from_jni(env, db_data)?, params, SystemClock, OsRng)
-        .map(|db| db.with_anchor_retention_interval(retention_interval))
-        .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))
+    Ok(WalletDb::from_connection(conn, params, SystemClock, OsRng)
+        .with_anchor_retention_interval(retention_interval))
 }
 
 fn block_db(env: &mut JNIEnv, fsblockdb_root: JString) -> anyhow::Result<FsBlockDb> {
