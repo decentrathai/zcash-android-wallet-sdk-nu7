@@ -5,7 +5,8 @@
 # Nu7), the NU7 branch id, the NU7 heights and the mainnet fee-reduction height (so_constants.py), the wallet-crate
 # versions seen in remapped source paths, that the vendored crates come from backend-lib/vendor (so_sources.py,
 # vendored.txt), the exported JNI functions (must include RustUnifiedEncoding.toRevision0 and the two RustFeeRule
-# functions, which the Kotlin layer calls), NEEDED libraries and size. Exit 1 if a must fails.
+# functions, which the Kotlin layer calls), NEEDED libraries (only libc, libdl, liblog and libm, as in .3) and size.
+# Exit 1 if a must fails.
 set -u
 SO=${1:?usage: verify_so.sh <so>}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -48,6 +49,11 @@ for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustF
   echo "$jni" | grep -qx "Java_cash_z_ecc_android_sdk_internal_jni_$fn" ||
     { echo "FAIL: ${fn/_/.} is not exported"; fail=1; }
 done
-echo "NEEDED: $("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]' | tr '\n' ' ')"
+needed=$("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]')
+echo "NEEDED: $(echo "$needed" | tr '\n' ' ')"
+# Only the system libraries the .3 libraries link (all four ABIs): anything else is a new runtime dependency.
+for lib in $needed; do
+  case $lib in libc.so|libdl.so|liblog.so|libm.so) ;; *) echo "FAIL: NEEDED $lib is not on the allow-list (libc, libdl, liblog, libm)"; fail=1 ;; esac
+done
 echo "size: $(stat -c %s "$SO") bytes; sha256 $(sha256sum "$SO" | cut -c1-16)…"
 exit $fail

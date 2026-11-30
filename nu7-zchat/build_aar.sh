@@ -72,9 +72,18 @@ head_line() {
 HEAD_LINE=$(head_line)   # before Gradle runs: what the artifacts are built from
 HEAD_SHA=$(git -C "$SDK" rev-parse HEAD)
 for abi in "${ABIS[@]}"; do
-  so_head=$(sed -n 's/^sdk_head=\([0-9a-f]*\).*/\1/p' "$SO_DIR/$abi/build-info.txt" 2>/dev/null || true)
+  info=$SO_DIR/$abi/build-info.txt
+  so_head=$(sed -n 's/^sdk_head=\([0-9a-f]*\).*/\1/p' "$info" 2>/dev/null || true)
   [ "$so_head" = "$HEAD_SHA" ] ||
     { echo "refused: $SO_DIR/$abi was built from '${so_head:-unknown}', this checkout is $HEAD_SHA" >&2; exit 2; }
+  # A release version is built only from libraries of a clean checkout, and only from the very file build_so.sh
+  # recorded (Fable review of .4).
+  grep -q '^sdk_head=[0-9a-f]* dirty=no$' "$info" ||
+    { echo "refused: $SO_DIR/$abi was built from a checkout with uncommitted changes (dirty=yes)" >&2; exit 2; }
+  so_want=$(sed -n 's/^so_sha256=\([0-9a-f]*\).*/\1/p' "$info")
+  so_have=$(sha256sum "$SO_DIR/$abi/libzcashwalletsdk.so" | cut -d' ' -f1)
+  [ -n "$so_want" ] && [ "$so_want" = "$so_have" ] ||
+    { echo "refused: $SO_DIR/$abi/libzcashwalletsdk.so is not the library its build-info.txt recorded" >&2; exit 2; }
 done
 SO_LINE=$(for abi in "${ABIS[@]}"; do sha256sum "$SO_DIR/$abi/libzcashwalletsdk.so" | cut -d' ' -f1; done | tr '\n' ' ')
 

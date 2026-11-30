@@ -61,6 +61,9 @@ export "CARGO_TARGET_${T_CARGO}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384
 export SOURCE_DATE_EPOCH=$(git -C "$SDK" log -1 --format=%ct -- backend-lib)   # tooling commits do not move it
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 
+# The vendored crates must be their crates.io releases plus their committed patches, nothing else.
+"$SDK/nu7-zchat/check_vendored.sh" || { echo "check_vendored.sh failed: not building" >&2; exit 2; }
+
 cd "$SDK/backend-lib"
 # The library is the cdylib file that cargo reports for this build, wherever its target directory is.
 SO=$(cargo +$TOOLCHAIN build --locked --release --lib --target "$TRIPLE" --message-format=json-render-diagnostics |
