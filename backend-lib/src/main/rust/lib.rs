@@ -56,7 +56,10 @@ use zcash_client_backend::{
         },
     },
     encoding::AddressCodec,
-    fees::{DustOutputPolicy, SplitPolicy, StandardFeeRule, zip317::MultiOutputChangeStrategy},
+    fees::{
+        DustAction, DustOutputPolicy, SplitPolicy, StandardFeeRule,
+        zip317::MultiOutputChangeStrategy,
+    },
     keys::{
         DecodingError, Era, ReceiverRequirement, ReceiverRequirementError, UnifiedAddressRequest,
         UnifiedFullViewingKey, UnifiedSpendingKey,
@@ -83,6 +86,7 @@ use zcash_primitives::{
         Transaction, TxId,
         builder::{BundlePadding, cached_orchard_proving_key},
         components::orchard::bundle_version_for_branch,
+        fees::FeeRule as _,
     },
 };
 use zcash_proofs::prover::LocalTxProver;
@@ -2174,6 +2178,87 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_setTransa
     unwrap_exc_or(&mut env, res, ())
 }
 
+/// ZC-2629 (plan v3 D2): the change dust threshold. The ZIP 2009 fee rule charges 1,000 per action,
+/// but change below 5,000 stays refused; the threshold is set here rather than inherited from the
+/// rule's marginal fee, so a later change of the rule cannot move it.
+const ZCHAT_CHANGE_DUST_THRESHOLD: Zatoshis = Zatoshis::const_from_u64(5_000);
+
+fn zchat_dust_output_policy() -> DustOutputPolicy {
+    DustOutputPolicy::new(DustAction::Reject, Some(ZCHAT_CHANGE_DUST_THRESHOLD))
+}
+
+/// ZC-2629 (plan v3 FEE-13): the fee of the shipped ZIP 317 rule for `logical_actions` logical
+/// actions at `target_height` on network `network_id` (0 testnet, 1 mainnet), as the app reads it
+/// back at Synchronizer start.
+fn conventional_fee(
+    network_id: i32,
+    logical_actions: i32,
+    target_height: i64,
+) -> anyhow::Result<i64> {
+    let network = parse_network(
+        u32::try_from(network_id).map_err(|_| anyhow!("Invalid network id {}", network_id))?,
+    )?;
+    let actions = usize::try_from(logical_actions)
+        .map_err(|_| anyhow!("Invalid logical action count {}", logical_actions))?;
+    let height = u32::try_from(target_height)
+        .map_err(|_| anyhow!("Invalid target height {}", target_height))?;
+    let fee = StandardFeeRule::Zip317
+        .fee_required(
+            &network,
+            BlockHeight::from_u32(height),
+            std::iter::empty::<zcash_primitives::transaction::fees::transparent::InputSize>(),
+            std::iter::empty::<usize>(),
+            0,
+            0,
+            actions,
+            0,
+        )
+        .map_err(|e| anyhow!("Error computing the conventional fee: {}", e))?;
+    Ok(i64::try_from(u64::from(fee))?)
+}
+
+/// ZC-2629 (plan v3 D3): stores the process-wide legacy-fee override. Returns `JNI_TRUE` when the
+/// stored value now equals `legacy` (first call, or a repeat with the same value), `JNI_FALSE` when
+/// another value was already stored (also by the first fee computation, which stores `false`).
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustFeeRule_setLegacyFeeOverride<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    legacy: jboolean,
+) -> jboolean {
+    let res = catch_unwind(&mut env, |_env| {
+        Ok(
+            match zcash_primitives::transaction::fees::zip317::set_legacy_fee_override(
+                legacy == JNI_TRUE,
+            ) {
+                Ok(()) => JNI_TRUE,
+                Err(e) => {
+                    error!("{}", e);
+                    JNI_FALSE
+                }
+            },
+        )
+    });
+    unwrap_exc_or(&mut env, res, JNI_FALSE)
+}
+
+/// ZC-2629 (plan v3 FEE-13): see [`conventional_fee`]. Throws for an invalid argument.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustFeeRule_conventionalFee<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    network_id: jint,
+    logical_actions: jint,
+    target_height: jlong,
+) -> jlong {
+    let res = catch_unwind(&mut env, |_env| {
+        conventional_fee(network_id, logical_actions, target_height)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
 fn zip317_helper<DbT>(
     change_memo: Option<MemoBytes>,
 ) -> (
@@ -2185,7 +2270,7 @@ fn zip317_helper<DbT>(
             StandardFeeRule::Zip317,
             change_memo,
             ShieldedPool::Orchard,
-            DustOutputPolicy::default(),
+            zchat_dust_output_policy(),
             SplitPolicy::with_min_output_value(
                 NonZeroUsize::new(4).expect("4 is nonzero"),
                 Zatoshis::const_from_u64(1000_0000),

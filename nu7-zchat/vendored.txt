@@ -1,4 +1,4 @@
 # Crates vendored under backend-lib/vendor/ and used through [patch.crates-io] in backend-lib/Cargo.toml.
 # <name> <version> <sha256 of the crates.io .crate = the Cargo.lock checksum at a99a745e> <patch file or ->
 # Checked by nu7-zchat/check_vendored.sh: release bytes + this patch, nothing else.
-zcash_primitives 0.31.0 50ad9ffda3d83c35e401b2f914980762f201ab40525cb0aab67b8d91e180e7df -
+zcash_primitives 0.31.0 50ad9ffda3d83c35e401b2f914980762f201ab40525cb0aab67b8d91e180e7df nu7-zchat/patches/zcash_primitives-0.31.0-zip2009.patch

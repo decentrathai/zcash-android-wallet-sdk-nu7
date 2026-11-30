@@ -486,13 +486,15 @@ fn quote_equals_built_fee_for_send_max_of_four_notes() {
     assert_eq!(built, 4_000);
     let quoted = quote(&[], &[10_000; 4], &[36_000], &[]).unwrap();
     assert_eq!(u64::from(quoted.fee_required()), 4_000);
-    assert!(quoted.proposed_change().is_empty());
+    // The single-output strategy may add a zero-valued change output: nothing is left over.
+    assert!(quoted.proposed_change().iter().all(|c| c.value() == Zatoshis::ZERO));
     // Transparent recipient: 4 Ironwood actions + 1 transparent output = 5,000.
     let built = built_fee(4, 10_000, &[], &[], &[35_000]).unwrap();
     assert_eq!(built, 5_000);
     let quoted = quote(&[], &[10_000; 4], &[], &[35_000]).unwrap();
     assert_eq!(u64::from(quoted.fee_required()), 5_000);
-    assert!(quoted.proposed_change().is_empty());
+    // The single-output strategy may add a zero-valued change output: nothing is left over.
+    assert!(quoted.proposed_change().iter().all(|c| c.value() == Zatoshis::ZERO));
 }
 
 #[test]
