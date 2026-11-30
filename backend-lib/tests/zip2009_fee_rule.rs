@@ -28,9 +28,9 @@ use zcash_client_backend::{
         wallet::TargetHeight,
     },
     fees::{
-        ChangeError, ChangeStrategy, DustOutputPolicy, StandardFeeRule, TransactionBalance,
-        canonical_crossing_fee, orchard as orchard_fees, sapling as sapling_fees,
-        zip317::SingleOutputChangeStrategy, zip317::Zip317FeeRule as _,
+        ChangeError, ChangeStrategy, DustAction, DustOutputPolicy, StandardFeeRule,
+        TransactionBalance, canonical_crossing_fee, orchard as orchard_fees,
+        sapling as sapling_fees, zip317::SingleOutputChangeStrategy, zip317::Zip317FeeRule as _,
     },
     keys::UnifiedSpendingKey,
 };
@@ -248,7 +248,9 @@ fn quote(
         StandardFeeRule::Zip317,
         None,
         ShieldedPool::Ironwood,
-        DustOutputPolicy::default(),
+        // The policy the wallet ships (lib.rs `zchat_dust_output_policy`, pinned there by
+        // `change_dust_threshold_is_explicitly_5_001`): change below 5,001 is refused (addendum K).
+        DustOutputPolicy::new(DustAction::Reject, Some(zat(5_001))),
     );
     let inputs: Vec<In> = ironwood_inputs
         .iter()
@@ -303,17 +305,18 @@ fn a_5_000_input_is_still_dust() {
 
 #[test]
 fn change_below_5_000_is_refused() {
-    // One input pays a 1,000 output and a 2-action fee (2,000 after the switch); change of 1 or
-    // 4,999 would be dust under the 5,000 threshold, so the quote refuses it.
-    for change in [1u64, 4_999] {
+    // One input pays a 1,000 output and a 2-action fee (2,000 after the switch); change of 1,
+    // 4,999 or exactly 5,000 is refused: input selection treats a note of 5,000 or less as
+    // uneconomic, so such change could never be spent (plan addendum K).
+    for change in [1u64, 4_999, 5_000] {
         let result = quote(&[], &[1_000 + 2_000 + change], &[1_000], &[]);
         assert!(
             matches!(result, Err(ChangeError::InsufficientFunds { .. })),
             "change {change}: {result:?}"
         );
     }
-    // 5,000 of change is allowed.
-    let ok = quote(&[], &[1_000 + 2_000 + 5_000], &[1_000], &[]).unwrap();
+    // 5,001 of change is allowed.
+    let ok = quote(&[], &[1_000 + 2_000 + 5_001], &[1_000], &[]).unwrap();
     assert_eq!(ok.fee_required(), zat(2_000));
 }
 
@@ -487,14 +490,24 @@ fn quote_equals_built_fee_for_send_max_of_four_notes() {
     let quoted = quote(&[], &[10_000; 4], &[36_000], &[]).unwrap();
     assert_eq!(u64::from(quoted.fee_required()), 4_000);
     // The single-output strategy may add a zero-valued change output: nothing is left over.
-    assert!(quoted.proposed_change().iter().all(|c| c.value() == Zatoshis::ZERO));
+    assert!(
+        quoted
+            .proposed_change()
+            .iter()
+            .all(|c| c.value() == Zatoshis::ZERO)
+    );
     // Transparent recipient: 4 Ironwood actions + 1 transparent output = 5,000.
     let built = built_fee(4, 10_000, &[], &[], &[35_000]).unwrap();
     assert_eq!(built, 5_000);
     let quoted = quote(&[], &[10_000; 4], &[], &[35_000]).unwrap();
     assert_eq!(u64::from(quoted.fee_required()), 5_000);
     // The single-output strategy may add a zero-valued change output: nothing is left over.
-    assert!(quoted.proposed_change().iter().all(|c| c.value() == Zatoshis::ZERO));
+    assert!(
+        quoted
+            .proposed_change()
+            .iter()
+            .all(|c| c.value() == Zatoshis::ZERO)
+    );
 }
 
 #[test]

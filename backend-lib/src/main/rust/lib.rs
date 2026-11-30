@@ -4190,15 +4190,107 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOr
 mod tests {
     use super::*;
 
-    /// ZC-2629 (plan v3 D2): the fee drops to 1,000 per action, but the change dust threshold
-    /// stays 5,000, set explicitly rather than inherited from the marginal fee, so it cannot move
-    /// with a later change of the rule.
+    /// ZC-2629 (plan v3 D2, addendum K): the fee drops to 1,000 per action, but change below
+    /// 5,001 stays refused, set explicitly rather than inherited from the marginal fee (5,000), so
+    /// it cannot move with a later change of the rule. 5,001, not 5,000: input selection treats a
+    /// note worth 5,000 or less as uneconomic, so change of exactly 5,000 would be stranded.
     #[test]
-    fn change_dust_threshold_is_explicitly_5_000() {
+    fn change_dust_threshold_is_explicitly_5_001() {
         use zcash_client_backend::fees::DustAction;
         let policy = zchat_dust_output_policy();
-        assert_eq!(policy.dust_threshold(), Some(Zatoshis::const_from_u64(5_000)));
+        assert_eq!(
+            policy.dust_threshold(),
+            Some(Zatoshis::const_from_u64(5_001))
+        );
         assert!(matches!(policy.action(), DustAction::Reject));
+    }
+
+    /// ZC-2629 addendum K: a 10,000 note paying a 5,000 handshake (two 1,000 outputs and a
+    /// 3-action fee of 3,000 at a mainnet height after 3,590,000) never leaves exactly 5,000 of
+    /// change, which input selection would treat as uneconomic and never spend: with the shipped
+    /// change policy the quote refuses that shape.
+    #[test]
+    fn ten_thousand_note_for_a_5_000_handshake_never_leaves_5_000_change() {
+        use zcash_client_backend::{
+            data_api::{
+                ChangeReceivers,
+                anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
+                testing::MockWalletDb,
+                wallet::TargetHeight,
+            },
+            fees::{
+                ChangeError, ChangeStrategy, orchard as orchard_fees, sapling as sapling_fees,
+                zip317::SingleOutputChangeStrategy,
+            },
+        };
+
+        struct In(Zatoshis);
+        impl orchard_fees::InputView<u32> for In {
+            fn note_id(&self) -> &u32 {
+                &0
+            }
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+        struct Out(Zatoshis);
+        impl orchard_fees::OutputView for Out {
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+
+        let strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
+            StandardFeeRule::Zip317,
+            None,
+            ShieldedPool::Ironwood,
+            zchat_dust_output_policy(),
+        );
+        let receivers = ChangeReceivers::from_uivk(
+            &UnifiedSpendingKey::from_seed(&MainNetwork, &[0; 32], zip32::AccountId::ZERO)
+                .unwrap()
+                .to_unified_full_viewing_key()
+                .to_unified_incoming_viewing_key(),
+        );
+        let inputs = [In(Zatoshis::const_from_u64(10_000))];
+        let outputs = [
+            Out(Zatoshis::const_from_u64(1_000)),
+            Out(Zatoshis::const_from_u64(1_000)),
+        ];
+        let result = strategy.compute_balance::<_, u32>(
+            &MainNetwork,
+            TargetHeight::from(BlockHeight::from_u32(3_600_000)),
+            BlockHeight::from_u32(3_599_990),
+            &PoolMigrationParams::new(
+                zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                AnchorRetentionInterval::ZIP_318,
+            ),
+            &[] as &[std::convert::Infallible],
+            &[] as &[transparent::bundle::TxOut],
+            &sapling_fees::EmptyBundleView,
+            &orchard_fees::EmptyBundleView,
+            &(
+                ::orchard::bundle::BundleVersion::ironwood_v3(),
+                &inputs[..],
+                &outputs[..],
+            ),
+            None,
+            &receivers,
+        );
+        match result {
+            Ok(balance) => {
+                assert_eq!(balance.fee_required(), Zatoshis::const_from_u64(3_000));
+                assert!(
+                    balance
+                        .proposed_change()
+                        .iter()
+                        .all(|c| c.value() != Zatoshis::const_from_u64(5_000)),
+                    "change of exactly 5,000: {balance:?}"
+                );
+            }
+            Err(ChangeError::InsufficientFunds { .. }) => {}
+            Err(e) => panic!("unexpected: {e:?}"),
+        }
     }
 
     /// ZC-3025: a send failed with "database is locked" when the synchronizer committed first.
