@@ -4085,6 +4085,34 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_proposeOr
 mod tests {
     use super::*;
 
+    /// ZC-2629 (plan v3 D2): the fee drops to 1,000 per action, but the change dust threshold
+    /// stays 5,000, set explicitly rather than inherited from the marginal fee, so it cannot move
+    /// with a later change of the rule.
+    #[test]
+    fn change_dust_threshold_is_explicitly_5_000() {
+        use zcash_client_backend::fees::DustAction;
+        let policy = zchat_dust_output_policy();
+        assert_eq!(policy.dust_threshold(), Some(Zatoshis::const_from_u64(5_000)));
+        assert!(matches!(policy.action(), DustAction::Reject));
+    }
+
+    /// ZC-2629 (plan v3 FEE-13): the fee the app reads back at Synchronizer start
+    /// (`RustFeeRule.conventionalFee`) is the shipped rule's fee for that many actions at that
+    /// height.
+    #[test]
+    fn conventional_fee_read_back() {
+        assert_eq!(conventional_fee(1, 2, 3_600_001).unwrap(), 2_000);
+        assert_eq!(conventional_fee(1, 3, 3_600_001).unwrap(), 3_000);
+        assert_eq!(conventional_fee(1, 1, 3_600_001).unwrap(), 2_000);
+        assert_eq!(conventional_fee(1, 3, 3_589_999).unwrap(), 15_000);
+        assert_eq!(conventional_fee(0, 2, 4_465_026).unwrap(), 2_000);
+        assert_eq!(conventional_fee(0, 2, 4_465_025).unwrap(), 10_000);
+        assert!(conventional_fee(1, -1, 3_600_001).is_err());
+        assert!(conventional_fee(1, 2, -5).is_err());
+        assert!(conventional_fee(1, 2, i64::from(u32::MAX) + 1).is_err());
+        assert!(conventional_fee(7, 2, 1).is_err());
+    }
+
     /// What `branchIdForHeight` reports around NU7, for the network ids Kotlin passes. Testnet
     /// activates NU7 at 4,465,026 (ZIP 259); mainnet has no NU7 height in this librustzcash pin
     /// (it is set on 20 Oct 2026), so this test must change when the pin moves to one that has it.
