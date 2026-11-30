@@ -1,0 +1,6 @@
+# Vulnerabilities audit_gate.sh accepts in backend-lib/Cargo.lock, each with the reason it does not reach the
+# shipped library or cannot be fixed in this build. Format: <RUSTSEC id> <crate> | <reason>.
+# Every entry must still match the lock file; an entry that matches nothing fails the gate.
+RUSTSEC-2026-0387 crypto-bigint | 0.5.5 is in Cargo.lock only (via elliptic-curve 0.13.8); `cargo tree -i` finds it in no build of any target with any feature, so it is not compiled into the library.
+RUSTSEC-2023-0071 rsa | No fixed release (Marvin timing attack on RSA decryption/signing with a private key). Arti uses RSA only to verify relay identity signatures with public keys; the wallet holds no RSA private key.
+RUSTSEC-2026-0459 libsqlite3-sys | Fixed only in libsqlite3-sys 0.39 (rusqlite 0.39); zcash_client_sqlite 0.23.0 pins rusqlite 0.37, and the rusqlite bump is out of scope for .4 (plan v3 §10). Registered as a known issue.
