@@ -29,12 +29,13 @@ class LockPolicyTest(unittest.TestCase):
         self.assertEqual(len(versions), 1, versions)
         self.assertGreaterEqual(version_tuple(versions[0]), (0, 47, 0), versions)
 
-    def test_no_second_tor_runtime_line(self):
+    def test_every_tor_crate_is_on_the_arti_client_line(self):
+        # Arti releases its tor-* crates in lockstep with arti-client; any tor-*/arti-* crate on another
+        # 0.x line is a second Tor stack beside the patched one.
         arti = version_tuple([v for n, v in packages() if n == "arti-client"][0])[:2]
-        old = sorted({f"{n} {v}" for n, v in packages()
-                      if (n.startswith("tor-") or n.startswith("arti-")) and n != "tor-rtmock"
-                      and version_tuple(v)[:2] != arti and version_tuple(v)[:2] == (0, 43)})
-        self.assertEqual(old, [], "tor-*/arti-* crates still on 0.43")
+        other = sorted({f"{n} {v}" for n, v in packages()
+                        if (n.startswith("tor-") or n.startswith("arti-")) and version_tuple(v)[:2] != arti})
+        self.assertEqual(other, [], f"tor-*/arti-* crates off the arti-client {arti} line")
 
 
 if __name__ == "__main__":

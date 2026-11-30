@@ -74,10 +74,12 @@ class FastestServerFetcherTorTest {
 
     @Test
     fun `with Tor on no call goes to a server directly`() {
-        val (client, _) = run(isTorEnabled = true)
+        val (client, results) = run(isTorEnabled = true)
         assertTrue(client.modes.isNotEmpty(), "the fetcher contacted the server")
         val direct = client.modes.filter { it.endsWith(" Direct") }
         assertEquals(emptyList(), direct, "direct calls with Tor on: ${client.modes}")
+        // The server that answered through Tor is still offered, ranked by its Tor latency.
+        assertEquals(FastestServersResult.Done(listOf(endpoint)), results.last())
     }
 
     @Test

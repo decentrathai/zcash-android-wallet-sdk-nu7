@@ -152,8 +152,8 @@ fn schema_and_keys_equal_nu7_zchat_3() {
     let actual = format!("{}{}", schema(), keys());
     if let Ok(path) = std::env::var("FEE6_WRITE_GOLDEN") {
         std::fs::write(&path, &actual).unwrap();
-        eprintln!("wrote {path}");
-        return;
+        // Writing the golden file is not a check: never let this run count as a pass.
+        panic!("FEE6_WRITE_GOLDEN: wrote {path}; this run compared nothing");
     }
     let expected: Vec<&str> = GOLDEN.lines().collect();
     let actual: Vec<&str> = actual.lines().collect();
