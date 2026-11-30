@@ -64,6 +64,17 @@ internal class FastestServerFetcher(
 
             emit(FastestServersResult.Validating(serversByRpcMeanLatency.map { it.endpoint }.take(K)))
 
+            // ZC-3024: block ranges are fetched only directly (`CombinedWalletClient.getBlockRange` refuses any other
+            // service mode), and a direct call shows the user's IP address to the server. With Tor on, the servers
+            // are ranked by the latency of the calls above, which went through Tor, and no block range is fetched.
+            if (sdkFlags.isTorEnabled) {
+                val byTorLatency = serversByRpcMeanLatency.take(K)
+                serversByRpcMeanLatency.forEach { it.dispose() }
+                Twig.debug { "Fastest Server: Tor is on, '${byTorLatency.map { it.endpoint }}' ranked by Tor latency" }
+                emit(FastestServersResult.Done(byTorLatency.map { it.endpoint }))
+                return@flow
+            }
+
             val serversByGetBlockRangeTimeout =
                 serversByRpcMeanLatency
                     .asFlow()
