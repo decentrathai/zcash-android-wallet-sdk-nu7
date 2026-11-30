@@ -248,8 +248,9 @@ fn quote(
         StandardFeeRule::Zip317,
         None,
         ShieldedPool::Ironwood,
-        // The policy the wallet ships (lib.rs `zchat_dust_output_policy`, pinned there by
-        // `change_dust_threshold_is_explicitly_5_001`): change below 5,001 is refused (addendum K).
+        // A copy of the shipped policy (lib.rs `zchat_dust_output_policy`, pinned there by
+        // `change_dust_threshold_is_explicitly_5_001`). The fee assertions here do not depend on
+        // it; the dust refusals are tested against the real policy in lib.rs.
         DustOutputPolicy::new(DustAction::Reject, Some(zat(5_001))),
     );
     let inputs: Vec<In> = ironwood_inputs
@@ -303,22 +304,8 @@ fn a_5_000_input_is_still_dust() {
     );
 }
 
-#[test]
-fn change_below_5_000_is_refused() {
-    // One input pays a 1,000 output and a 2-action fee (2,000 after the switch); change of 1,
-    // 4,999 or exactly 5,000 is refused: input selection treats a note of 5,000 or less as
-    // uneconomic, so such change could never be spent (plan addendum K).
-    for change in [1u64, 4_999, 5_000] {
-        let result = quote(&[], &[1_000 + 2_000 + change], &[1_000], &[]);
-        assert!(
-            matches!(result, Err(ChangeError::InsufficientFunds { .. })),
-            "change {change}: {result:?}"
-        );
-    }
-    // 5,001 of change is allowed.
-    let ok = quote(&[], &[1_000 + 2_000 + 5_001], &[1_000], &[]).unwrap();
-    assert_eq!(ok.fee_required(), zat(2_000));
-}
+// The refusal of change below 5,001 is tested against the shipped policy itself in lib.rs
+// (`shipped_policy_refuses_change_of_1_to_5_000`): an integration test cannot reach it.
 
 // ---- The builder (what the transaction pays) -------------------------------------------------
 

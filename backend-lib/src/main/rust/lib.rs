@@ -4207,26 +4207,26 @@ mod tests {
         assert!(matches!(policy.action(), DustAction::Reject));
     }
 
-    /// ZC-2629 addendum K: a 10,000 note paying a 5,000 handshake (two 1,000 outputs and a
-    /// 3-action fee of 3,000 at a mainnet height after 3,590,000) never leaves exactly 5,000 of
-    /// change, which input selection would treat as uneconomic and never spend: with the shipped
-    /// change policy the quote refuses that shape.
-    #[test]
-    fn ten_thousand_note_for_a_5_000_handshake_never_leaves_5_000_change() {
+    /// Inputs and outputs for quoting with the production change strategy in the tests below.
+    mod production {
+        use super::*;
         use zcash_client_backend::{
             data_api::{
-                ChangeReceivers,
+                AccountMeta, ChangeReceivers, PoolMeta,
                 anchor_retention::{AnchorRetentionInterval, PoolMigrationParams},
                 testing::MockWalletDb,
                 wallet::TargetHeight,
             },
             fees::{
-                ChangeError, ChangeStrategy, orchard as orchard_fees, sapling as sapling_fees,
-                zip317::SingleOutputChangeStrategy,
+                ChangeError, ChangeStrategy, TransactionBalance, orchard as orchard_fees,
+                sapling as sapling_fees,
             },
         };
+        use zcash_primitives::transaction::fees::zip317::FeeError;
 
-        struct In(Zatoshis);
+        pub(super) const HEIGHT: u32 = 3_600_000;
+
+        pub(super) struct In(pub(super) Zatoshis);
         impl orchard_fees::InputView<u32> for In {
             fn note_id(&self) -> &u32 {
                 &0
@@ -4235,64 +4235,144 @@ mod tests {
                 self.0
             }
         }
-        struct Out(Zatoshis);
+        impl sapling_fees::InputView<u32> for In {
+            fn note_id(&self) -> &u32 {
+                &0
+            }
+            fn value(&self) -> Zatoshis {
+                self.0
+            }
+        }
+        pub(super) struct Out(pub(super) Zatoshis);
         impl orchard_fees::OutputView for Out {
             fn value(&self) -> Zatoshis {
                 self.0
             }
         }
-
-        let strategy = SingleOutputChangeStrategy::<_, MockWalletDb>::new(
-            StandardFeeRule::Zip317,
-            None,
-            ShieldedPool::Ironwood,
-            zchat_dust_output_policy(),
+        #[derive(Debug)]
+        pub(super) struct TIn(
+            pub(super) transparent::bundle::OutPoint,
+            pub(super) transparent::bundle::TxOut,
         );
-        let receivers = ChangeReceivers::from_uivk(
-            &UnifiedSpendingKey::from_seed(&MainNetwork, &[0; 32], zip32::AccountId::ZERO)
+        impl zcash_primitives::transaction::fees::transparent::InputView for TIn {
+            fn outpoint(&self) -> &transparent::bundle::OutPoint {
+                &self.0
+            }
+            fn coin(&self) -> &transparent::bundle::TxOut {
+                &self.1
+            }
+        }
+
+        pub(super) fn zat(v: u64) -> Zatoshis {
+            Zatoshis::const_from_u64(v)
+        }
+
+        pub(super) fn ufvk() -> UnifiedFullViewingKey {
+            UnifiedSpendingKey::from_seed(&MainNetwork, &[0; 32], zip32::AccountId::ZERO)
                 .unwrap()
                 .to_unified_full_viewing_key()
-                .to_unified_incoming_viewing_key(),
-        );
-        let inputs = [In(Zatoshis::const_from_u64(10_000))];
-        let outputs = [
-            Out(Zatoshis::const_from_u64(1_000)),
-            Out(Zatoshis::const_from_u64(1_000)),
-        ];
-        let result = strategy.compute_balance::<_, u32>(
-            &MainNetwork,
-            TargetHeight::from(BlockHeight::from_u32(3_600_000)),
-            BlockHeight::from_u32(3_599_990),
-            &PoolMigrationParams::new(
-                zcash_protocol::zip318::BlockSpacing::UNIFORM,
-                AnchorRetentionInterval::ZIP_318,
-            ),
-            &[] as &[std::convert::Infallible],
-            &[] as &[transparent::bundle::TxOut],
-            &sapling_fees::EmptyBundleView,
-            &orchard_fees::EmptyBundleView,
-            &(
-                ::orchard::bundle::BundleVersion::ironwood_v3(),
-                &inputs[..],
-                &outputs[..],
-            ),
-            None,
-            &receivers,
-        );
-        match result {
-            Ok(balance) => {
-                assert_eq!(balance.fee_required(), Zatoshis::const_from_u64(3_000));
-                assert!(
-                    balance
-                        .proposed_change()
-                        .iter()
-                        .all(|c| c.value() != Zatoshis::const_from_u64(5_000)),
-                    "change of exactly 5,000: {balance:?}"
-                );
-            }
-            Err(ChangeError::InsufficientFunds { .. }) => {}
-            Err(e) => panic!("unexpected: {e:?}"),
         }
+
+        /// Quotes with `zip317_helper(None).0` (MultiOutputChangeStrategy, the shipped dust
+        /// policy and split policy) at mainnet `HEIGHT`, paying `ironwood_out` from the given
+        /// inputs.
+        pub(super) fn quote(
+            t_in: &[TIn],
+            sapling_in: &[In],
+            orchard_in: &[In],
+            ironwood_in: &[In],
+            ironwood_out: &[Out],
+        ) -> Result<TransactionBalance, ChangeError<FeeError, u32>> {
+            let height = BlockHeight::from_u32(HEIGHT);
+            let branch = BranchId::for_height(&MainNetwork, height);
+            let ov = bundle_version_for_branch(branch, orchard::ValuePool::Orchard).unwrap();
+            let iv = bundle_version_for_branch(branch, orchard::ValuePool::Ironwood).unwrap();
+            let receivers = ChangeReceivers::from_uivk(&ufvk().to_unified_incoming_viewing_key());
+            let (strategy, _) = zip317_helper::<MockWalletDb>(None);
+            let some = || Some(PoolMeta::new(1, zat(100_000)));
+            strategy.compute_balance::<_, u32>(
+                &MainNetwork,
+                TargetHeight::from(height),
+                BlockHeight::from_u32(HEIGHT - 10),
+                &PoolMigrationParams::new(
+                    zcash_protocol::zip318::BlockSpacing::UNIFORM,
+                    AnchorRetentionInterval::ZIP_318,
+                ),
+                t_in,
+                &[] as &[transparent::bundle::TxOut],
+                &(
+                    ::sapling::builder::BundleType::DEFAULT,
+                    sapling_in,
+                    &[] as &[std::convert::Infallible],
+                ),
+                &(ov, orchard_in, &[] as &[std::convert::Infallible]),
+                &(iv, ironwood_in, ironwood_out),
+                None,
+                &AccountMeta::new(some(), some(), some(), receivers),
+            )
+        }
+    }
+
+    /// ZC-2629 addendum K (ZC-3079: through the production strategy): a 10,000 Ironwood note
+    /// paying a 5,000 handshake (two 1,000 Ironwood outputs and, after 3,590,000, a fee of 3
+    /// actions = 3,000: one Ironwood bundle of 1 spend and 3 outputs, change staying in Ironwood)
+    /// would leave exactly 5,000 of change, which input selection could never spend. The quote
+    /// refuses it with the exact shortfall of 1 zatoshi; it would accept it with a threshold of
+    /// 5,000.
+    #[test]
+    fn ten_thousand_note_for_a_5_000_handshake_never_leaves_5_000_change() {
+        use production::{In, Out, quote, zat};
+        use zcash_client_backend::fees::ChangeError;
+        let payments = [Out(zat(1_000)), Out(zat(1_000))];
+
+        // The shape and its fee, with room for change.
+        let roomy = quote(&[], &[], &[], &[In(zat(100_000))], &payments).unwrap();
+        assert_eq!(roomy.fee_required(), zat(3_000), "{roomy:?}");
+        assert_eq!(roomy.proposed_change().len(), 1, "{roomy:?}");
+        assert_eq!(
+            roomy.proposed_change()[0].output_pool(),
+            zcash_protocol::PoolType::Shielded(ShieldedPool::Ironwood)
+        );
+        assert_eq!(roomy.proposed_change()[0].value(), zat(95_000));
+
+        let result = quote(&[], &[], &[], &[In(zat(10_000))], &payments);
+        match result {
+            Err(ChangeError::InsufficientFunds {
+                available,
+                required,
+            }) => {
+                assert_eq!(available, zat(10_000));
+                assert_eq!(required, zat(10_001));
+            }
+            other => panic!("10,000 note: expected a refusal short by 1, got {other:?}"),
+        }
+    }
+
+    /// ZC-2629 addendum K (ZC-3079, moved here from tests/zip2009_fee_rule.rs so that it uses the
+    /// shipped policy): change of 1, 4,999 and exactly 5,000 is refused with the exact shortfall,
+    /// 5,001 is allowed, on the 3-action Ironwood shape (fee 3,000).
+    #[test]
+    fn shipped_policy_refuses_change_of_1_to_5_000() {
+        use production::{In, Out, quote, zat};
+        use zcash_client_backend::fees::ChangeError;
+        let payments = [Out(zat(1_000)), Out(zat(1_000))];
+        for change in [1u64, 4_999, 5_000] {
+            let funding = 2_000 + 3_000 + change;
+            match quote(&[], &[], &[], &[In(zat(funding))], &payments) {
+                Err(ChangeError::InsufficientFunds {
+                    available,
+                    required,
+                }) => {
+                    assert_eq!(available, zat(funding), "change {change}");
+                    assert_eq!(required, zat(funding + 5_001 - change), "change {change}");
+                }
+                other => panic!("change {change}: expected a refusal, got {other:?}"),
+            }
+        }
+        let ok = quote(&[], &[], &[], &[In(zat(2_000 + 3_000 + 5_001))], &payments).unwrap();
+        assert_eq!(ok.fee_required(), zat(3_000));
+        assert_eq!(ok.proposed_change().len(), 1);
+        assert_eq!(ok.proposed_change()[0].value(), zat(5_001));
     }
 
     /// ZC-2629 (Fable review of .4): the quote of the production change strategy
@@ -4397,6 +4477,13 @@ mod tests {
                 )
                 .unwrap_or_else(|e| panic!("{funded_by}: quote failed: {e:?}"));
             let quoted = u64::from(balance.fee_required());
+            // ZC-3079: the exact fee, as ZIP 317 sums logical actions across the bundles (a max
+            // over pools would give 2,000 or 3,000). Orchard-funded: change stays in Orchard (the
+            // turnstile holds: change < Orchard in), Orchard 1 spend + 1 change -> 2 actions, plus
+            // Ironwood 2 outputs -> 2: 4,000. Sapling-funded: change goes to Ironwood, Sapling 1
+            // spend padded to 2 outputs -> 2, plus Ironwood 2 payments + change -> 3: 5,000.
+            let expected = if funded_by == "orchard" { 4_000 } else { 5_000 };
+            assert_eq!(quoted, expected, "{funded_by}: {balance:?}");
 
             // Build the same shape: one spend of `funding`, the two payments, the quoted change.
             let mut sapling_anchor = None;
@@ -4516,6 +4603,77 @@ mod tests {
         }
     }
 
+    /// ZC-3079: the production quote equals the built fee for a shielding transaction: one P2PKH
+    /// coin of 100,000 into the account's own shielded pool. Change may not enter Orchard after
+    /// Ironwood (no Orchard spend), so it goes to Ironwood: transparent 1 input of 150 bytes -> 1
+    /// action, Ironwood 1 output padded to 2 -> 2; fee 3,000. A miscounted input size (e.g. as
+    /// P2SH) or a max over the pools changes it.
+    #[test]
+    fn production_quote_equals_built_fee_for_a_transparent_shield() {
+        use production::{HEIGHT, TIn, quote, ufvk, zat};
+        use std::convert::Infallible;
+        use transparent::{
+            address::TransparentAddress,
+            bundle::{OutPoint, TxOut},
+            keys::{NonHardenedChildIndex, TransparentKeyScope},
+        };
+        use zcash_primitives::transaction::builder::{BuildConfig, Builder};
+        use zcash_protocol::{PoolType, memo::MemoBytes};
+
+        let ufvk = ufvk();
+        let pubkey = ufvk
+            .p2pkh()
+            .unwrap()
+            .derive_address_pubkey(TransparentKeyScope::EXTERNAL, NonHardenedChildIndex::ZERO)
+            .unwrap();
+        let coin = TxOut::new(
+            zat(100_000),
+            TransparentAddress::from_pubkey(&pubkey).script().into(),
+        );
+        let outpoint = OutPoint::new([1; 32], 0);
+        let balance = quote(&[TIn(outpoint.clone(), coin.clone())], &[], &[], &[], &[]).unwrap();
+        assert_eq!(balance.fee_required(), zat(3_000), "{balance:?}");
+        assert_eq!(balance.proposed_change().len(), 1, "{balance:?}");
+        let change = &balance.proposed_change()[0];
+        assert_eq!(
+            change.output_pool(),
+            PoolType::Shielded(ShieldedPool::Ironwood)
+        );
+        assert_eq!(change.value(), zat(97_000));
+
+        let orchard_addr = ufvk
+            .orchard()
+            .unwrap()
+            .address_at(0u32, orchard::keys::Scope::Internal);
+        let mut builder = Builder::new(
+            MainNetwork,
+            BlockHeight::from_u32(HEIGHT),
+            BuildConfig::Standard {
+                sapling_anchor: None,
+                orchard_anchor: None,
+                ironwood_anchor: Some(orchard::Anchor::empty_tree()),
+                orchard_padding: BundlePadding::DEFAULT,
+                ironwood_padding: BundlePadding::DEFAULT,
+            },
+        );
+        builder
+            .add_transparent_p2pkh_input(pubkey, outpoint, coin)
+            .unwrap();
+        builder
+            .add_ironwood_output::<Infallible>(
+                None,
+                orchard_addr,
+                change.value(),
+                MemoBytes::empty(),
+            )
+            .unwrap();
+        let built = builder.get_fee(&StandardFeeRule::Zip317).unwrap();
+        assert_eq!(built, zat(3_000));
+        builder
+            .build_for_pczt(crate::rng::OsRng, &StandardFeeRule::Zip317)
+            .expect("inputs = outputs + change + fee");
+    }
+
     /// ZC-3025: a send failed with "database is locked" when the synchronizer committed first.
     /// `open_wallet_db` must wait while another connection holds the exclusive lock of a long
     /// commit (here 6 s) instead of failing. rusqlite gives every new connection a 5 s busy timeout
@@ -4563,6 +4721,9 @@ mod tests {
         assert_eq!(conventional_fee(1, 3, 3_600_001).unwrap(), 3_000);
         assert_eq!(conventional_fee(1, 1, 3_600_001).unwrap(), 2_000);
         assert_eq!(conventional_fee(1, 3, 3_589_999).unwrap(), 15_000);
+        // ZC-3079: the exact activation boundary on both networks, so a wrong height literal fails.
+        assert_eq!(conventional_fee(1, 2, 3_589_999).unwrap(), 10_000);
+        assert_eq!(conventional_fee(1, 2, 3_590_000).unwrap(), 2_000);
         assert_eq!(conventional_fee(0, 2, 4_465_026).unwrap(), 2_000);
         assert_eq!(conventional_fee(0, 2, 4_465_025).unwrap(), 10_000);
         assert!(conventional_fee(1, -1, 3_600_001).is_err());
