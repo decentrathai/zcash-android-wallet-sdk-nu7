@@ -51,7 +51,9 @@ for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustF
 done
 needed=$("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]')
 echo "NEEDED: $(echo "$needed" | tr '\n' ' ')"
-# Only the system libraries the .3 libraries link (all four ABIs): anything else is a new runtime dependency.
+# Only the system libraries the .3 libraries link (all four ABIs): anything else is a new runtime dependency, and no
+# NEEDED entry at all is not a build_so.sh library either (ZC-3079).
+[ -n "$needed" ] || { echo "FAIL: no NEEDED entry (expected libc, libdl, liblog, libm)"; fail=1; }
 for lib in $needed; do
   case $lib in libc.so|libdl.so|liblog.so|libm.so) ;; *) echo "FAIL: NEEDED $lib is not on the allow-list (libc, libdl, liblog, libm)"; fail=1 ;; esac
 done

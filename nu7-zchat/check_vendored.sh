@@ -12,9 +12,10 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
-MANIFEST=${VENDORED_MANIFEST:-$HERE/vendored.txt}
-SUMS=${VENDORED_SUMS:-$HERE/VENDORED-SHA256SUMS}
-VENDOR=${VENDORED_DIR:-$ROOT/backend-lib/vendor}
+# Fixed paths, no environment override (ZC-3079): the check is about the folder that is compiled.
+MANIFEST=$HERE/vendored.txt
+SUMS=$HERE/VENDORED-SHA256SUMS
+VENDOR=$ROOT/backend-lib/vendor
 only=""
 if [ "${1:-}" = "--crate" ]; then only=${2:?usage: check_vendored.sh [--crate <name>]}; fi
 CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}
