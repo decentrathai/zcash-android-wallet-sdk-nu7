@@ -1,5 +1,39 @@
 # SHA-256 of the outputs of this branch. Lines starting with # are comments (`sha256sum -c` skips them with a warning).
 #
+# 3.0.0-nu7-zchat.4: built from 94ef775c (publish/nu7-zchat-4) under the group io.github.decentrathai: the ZIP 2009
+# fee rule (vendored zcash_primitives 0.31.0 + patch), arti-client 0.48 (vendored zcash_client_backend 0.25.0 + patch),
+# the FEE-4 lock bumps. Checked on 30 Nov 2026: two clean clones on the first PC (pub4-20261130/a and b; Rust 1.92.0,
+# NDK 27.0.12077973, JDK 17.0.21.1, Gradle 8.13) built the four libraries byte-identically (verify_so PASS on each,
+# before and after stripping), and build_aar.sh on the second build PC (JDK 17.0.20.1) from those libraries gave the
+# sixteen files below identically to both first-PC runs.
+# build_so.sh output (before stripping):
+18026b257c52da3585c8cf8b047467693815fecf146c20aae6381fc388077dac  arm64-v8a/libzcashwalletsdk.so
+46cdd7cbba8068d5f5850da51d54fafd9fb5267c2916cb9b1a608e46fc3307e0  armeabi-v7a/libzcashwalletsdk.so
+1cac4980e568dda5972b66d43f6703627281e2b1dc1ca4ef6fd6c7460b7511f3  x86/libzcashwalletsdk.so
+a3a6d4d5073228baa19688ad4daef70ae3347447276651e4d75dd836b99bb451  x86_64/libzcashwalletsdk.so
+# the same libraries as packaged in zcash-android-backend-3.0.0-nu7-zchat.4.aar (stripped by the Android Gradle Plugin):
+812e0315d45cf1f5521c2ca768374fc9d1e85ee11a22d0a79e57990b357b3a69  jni/arm64-v8a/libzcashwalletsdk.so
+b99163c8f071f1dedd0cd35d6fc8f3b839d32435a893f127d348aeb957eb1230  jni/armeabi-v7a/libzcashwalletsdk.so
+05efb15759ecb803dec4aee08b8b5c460a6fc75b53b4753d2ffc65bba7b81321  jni/x86/libzcashwalletsdk.so
+2b9b0b76aac4e7657a35577ba66c08a3ec1a950ec97cf79a36ce6efd5242056d  jni/x86_64/libzcashwalletsdk.so
+# build_aar.sh 3.0.0-nu7-zchat.4 output (Maven repository paths; the content of SHA256SUMS-3.0.0-nu7-zchat.4):
+6ebb8d801e164ad69c1aa75d69565848d72cdb0345ca9bb6cf5e63a296afd699  io/github/decentrathai/lightwallet-client/3.0.0-nu7-zchat.4/lightwallet-client-3.0.0-nu7-zchat.4-sources.jar
+ed940054f97e19b07a9dc245841682ce2367dde8f488593d36697ca6f7cc3e48  io/github/decentrathai/lightwallet-client/3.0.0-nu7-zchat.4/lightwallet-client-3.0.0-nu7-zchat.4.aar
+ad952a454dac7147b223397be06208ad9d36ec34729f5258ebdfda2be47445a1  io/github/decentrathai/lightwallet-client/3.0.0-nu7-zchat.4/lightwallet-client-3.0.0-nu7-zchat.4.module
+5003f18554d7a703aa7997482f032d3d617c20f754d6da89237e7d0d199316e2  io/github/decentrathai/lightwallet-client/3.0.0-nu7-zchat.4/lightwallet-client-3.0.0-nu7-zchat.4.pom
+669209153b031b3e9728bf319a146ccdea12ffcc17d05f2c4e9264e4da05a411  io/github/decentrathai/zcash-android-backend/3.0.0-nu7-zchat.4/zcash-android-backend-3.0.0-nu7-zchat.4-sources.jar
+3f6df37d72e09956c4f90bf536423e69827fd59faf1bfdd36b837a63a649faa7  io/github/decentrathai/zcash-android-backend/3.0.0-nu7-zchat.4/zcash-android-backend-3.0.0-nu7-zchat.4.aar
+4290d90e96bc5d49b18f97cc01fd5ed2577171f7bd96cedafba0363b02f48e6e  io/github/decentrathai/zcash-android-backend/3.0.0-nu7-zchat.4/zcash-android-backend-3.0.0-nu7-zchat.4.module
+70d1bf1705a899636d516351a933d4785afb734ede9655f9b241bc302ad2a0b7  io/github/decentrathai/zcash-android-backend/3.0.0-nu7-zchat.4/zcash-android-backend-3.0.0-nu7-zchat.4.pom
+a08d949257f099bf3bc4088f4f498fdcbe89a40cfc236b0b7c1207ecfcec6a94  io/github/decentrathai/zcash-android-sdk-incubator/3.0.0-nu7-zchat.4/zcash-android-sdk-incubator-3.0.0-nu7-zchat.4-sources.jar
+b6bf79989daf11c69ee716912d3bc431013daf6b1184147904f9ffd4709ef79c  io/github/decentrathai/zcash-android-sdk-incubator/3.0.0-nu7-zchat.4/zcash-android-sdk-incubator-3.0.0-nu7-zchat.4.aar
+c88c74507cb6baeb3d4d4cc4caaf49a1a589164d90422c65d6d3e585f4e89406  io/github/decentrathai/zcash-android-sdk-incubator/3.0.0-nu7-zchat.4/zcash-android-sdk-incubator-3.0.0-nu7-zchat.4.module
+846a2c43a304428d7560f033fe4d0ac7a542816021a52d40a60c9f082e1cdb63  io/github/decentrathai/zcash-android-sdk-incubator/3.0.0-nu7-zchat.4/zcash-android-sdk-incubator-3.0.0-nu7-zchat.4.pom
+0255b8b475bd7fef63b739afb4cefbedbefc33f1eeea19dbcf43199894e2686e  io/github/decentrathai/zcash-android-sdk/3.0.0-nu7-zchat.4/zcash-android-sdk-3.0.0-nu7-zchat.4-sources.jar
+61eccd11b3a535152f7d12c8628447ddeefc7dff01f5f19f37a0e04f0a2b54ea  io/github/decentrathai/zcash-android-sdk/3.0.0-nu7-zchat.4/zcash-android-sdk-3.0.0-nu7-zchat.4.aar
+ce8daaee0ae8d0a34b1d2a73d37350c6eeb2b7d23de99f070621a1a4807c4be6  io/github/decentrathai/zcash-android-sdk/3.0.0-nu7-zchat.4/zcash-android-sdk-3.0.0-nu7-zchat.4.module
+7ff7d3dbbe4daccc1d02428226cda24c7ffbfd0945b3fb2674239e6b271e938b  io/github/decentrathai/zcash-android-sdk/3.0.0-nu7-zchat.4/zcash-android-sdk-3.0.0-nu7-zchat.4.pom
+#
 # 3.0.0-nu7-zchat.3: built from e35ae48d (backend-lib Rust code as of 0f6d479c, the stable NU7 crates) under the
 # group io.github.decentrathai. Libraries: the build_so.sh outputs of 6 Nov (BUILD-INFO-.3, verify_so PASS on
 # all four). Checked on 17 Nov: two build_aar.sh runs from two clean clones on the second build PC (JDK 17.0.20.1,
