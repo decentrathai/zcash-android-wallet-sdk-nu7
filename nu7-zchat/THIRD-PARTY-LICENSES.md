@@ -6619,6 +6619,7 @@ limitations under the License.
 ### Apache License 2.0
 
 Used by:
+- [zcash_primitives 0.31.0](https://github.com/zcash/librustzcash)
 - [corez 0.1.1](https://github.com/zcash/corez)
 - [f4jumble 0.1.2](https://github.com/zcash/librustzcash)
 - [ff 0.14.0](https://github.com/zkcrypto/ff)
@@ -6634,7 +6635,6 @@ Used by:
 - [zcash_encoding 0.5.0](https://github.com/zcash/librustzcash)
 - [zcash_keys 0.17.0](https://github.com/zcash/librustzcash)
 - [zcash_note_encryption 0.5.1](https://github.com/zcash/zcash_note_encryption)
-- [zcash_primitives 0.31.0](https://github.com/zcash/librustzcash)
 - [zcash_proofs 0.31.0](https://github.com/zcash/librustzcash)
 - [zcash_protocol 0.11.0](https://github.com/zcash/librustzcash)
 - [zcash_spec 0.2.1](https://github.com/zcash/zcash_spec)

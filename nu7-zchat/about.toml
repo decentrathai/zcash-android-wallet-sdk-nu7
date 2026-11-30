@@ -26,3 +26,5 @@ targets = [
 ]
 ignore-build-dependencies = false
 ignore-dev-dependencies = true
+# The crates vendored under backend-lib/vendor/ (nu7-zchat/vendored.txt) are path dependencies; cargo-about reads
+# their licence from the vendored Cargo.toml (MIT OR Apache-2.0) like any crates.io crate, so they stay listed.

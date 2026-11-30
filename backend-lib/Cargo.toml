@@ -180,8 +180,10 @@ name = "zcashwalletsdk"
 path = "src/main/rust/lib.rs"
 crate-type = ["staticlib", "cdylib"]
 
-# This crate is its own single-package workspace.
+# This crate is its own single-package workspace. The vendored crates under vendor/ are path
+# dependencies through [patch.crates-io] below, not workspace members.
 [workspace]
+exclude = ["vendor"]
 
 [patch.crates-io]
 # DO NOT ALTER THIS COMMENT
@@ -203,3 +205,7 @@ crate-type = ["staticlib", "cdylib"]
 #zcash_protocol = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zcash_transparent = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
 #zip321 = { git = "https://github.com/zcash/librustzcash", rev = "REPLACE_ME" }
+
+# ZChat .4: crates.io releases vendored byte for byte under vendor/ (nu7-zchat/vendored.txt names each
+# with its .crate SHA-256 and its patch file; nu7-zchat/check_vendored.sh proves release + patch, nothing else).
+zcash_primitives = { path = "vendor/zcash_primitives-0.31.0" }
