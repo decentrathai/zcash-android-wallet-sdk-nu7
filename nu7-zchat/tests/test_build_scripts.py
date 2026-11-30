@@ -89,7 +89,7 @@ class Sandbox:
         write(tc / "llvm-readelf", """#!/usr/bin/env bash
             case "$*" in
               *-lW*) echo "  LOAD 0x0 0x0 0x0 0x1 0x1 R E 0x4000" ;;
-              *-dW*) for n in ${FAKE_NEEDED:-libc.so}; do echo " 0x1 (NEEDED) Shared library: [$n]"; done ;;
+              *-dW*) [ "${FAKE_NEEDED:-libc.so}" = none ] || for n in ${FAKE_NEEDED:-libc.so}; do echo " 0x1 (NEEDED) Shared library: [$n]"; done ;;
             esac
             """.replace("            ", ""), 0o755)
         write(tc / "llvm-strings", "#!/bin/sh\nexit 0\n", 0o755)
@@ -358,6 +358,40 @@ class VerifySoNeededTest(unittest.TestCase):
         r = self.verify("libdl.so liblog.so libm.so libc.so libz.so")
         self.assertIn("FAIL: NEEDED libz.so", r.stdout)
         self.assertNotEqual(r.returncode, 0)
+
+
+class VerifySoEmptyNeededTest(VerifySoNeededTest):
+    """ZC-3079: a library with no NEEDED entry at all is not what build_so.sh links (libc, libm, ...): fail."""
+
+    def test_the_libraries_of_3_pass(self):
+        pass
+
+    def test_any_other_needed_library_fails(self):
+        pass
+
+    def test_an_empty_needed_list_fails(self):
+        r = self.verify("none")
+        self.assertIn("FAIL: no NEEDED entry", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
+
+
+class CheckVendoredEnvTest(unittest.TestCase):
+    """ZC-3079: environment variables cannot point check_vendored.sh away from the vendored folder that is compiled
+    (backend-lib/vendor) or from the committed manifest and sums."""
+
+    def test_vendored_env_vars_are_ignored(self):
+        empty = pathlib.Path(tempfile.mkdtemp(prefix="nu7-empty-"))
+        try:
+            write(empty / "vendored.txt", "# nothing\n")
+            write(empty / "SUMS", "")
+            env = dict(os.environ, VENDORED_DIR=str(empty), VENDORED_MANIFEST=str(empty / "vendored.txt"),
+                       VENDORED_SUMS=str(empty / "SUMS"))
+            r = subprocess.run([str(NU7 / "check_vendored.sh")], env=env, capture_output=True, text=True, timeout=300)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("OK: zcash_primitives-0.31.0", r.stdout)
+            self.assertIn("OK: zcash_client_backend-0.25.0", r.stdout)
+        finally:
+            shutil.rmtree(empty, ignore_errors=True)
 
 
 class SoSourcesTest(unittest.TestCase):
