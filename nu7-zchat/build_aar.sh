@@ -33,7 +33,7 @@
 #
 # Refuses (ZC-724): a version other than 3.0.0-nu7-zchat.<n> (a path or a name with / or .. would end up in Gradle
 # and in the repository layout); libraries in <so-dir> whose build-info.txt names another commit than this
-# checkout's HEAD. It writes SHA256SUMS/BUILD-INFO only when every artifact in the repository was published from
+# checkout's HEAD, says dirty=yes, or records an so_sha256 the library file does not have. It writes SHA256SUMS/BUILD-INFO only when every artifact in the repository was published from
 # this HEAD by this script (a stamp per artifact under <maven-repo-dir>/.nu7-build-stamps/<version>/), never over
 # artifacts that an earlier run built from another commit.
 set -euo pipefail

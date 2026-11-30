@@ -55,7 +55,9 @@ by accident.
   and patched (`patches/zcash_primitives-0.31.0-zip2009.patch`): `zip317::FeeRule::standard()` charges 1,000
   zatoshis per logical action (2,000 at least) from height 3,590,000 on mainnet and 4,465,026 on testnet (never on
   regtest), 5,000 below. `marginal_fee()`, `MARGINAL_FEE` and `MINIMUM_FEE` stay 5,000 / 10,000, so dust and
-  uneconomic-input thresholds do not move; the change dust policy is set explicitly to 5,000. A process-wide
+  uneconomic-input thresholds do not move. Change of 1 to 5,000 zatoshis is refused (the change dust threshold is
+  set explicitly to 5,001, plan addendum K): input selection treats a note of 5,000 or less as uneconomic, so such
+  change could never be spent. A process-wide
   legacy override (stored once; the first fee computation stores `false`) restores 5,000 per action.
   New Kotlin API: `cash.z.ecc.android.sdk.tool.FeeRuleTool` (`setLegacyFeeOverride`, `conventionalFee`) over the
   JNI object `RustFeeRule`. An app pinned back to `.3` must drop its calls to them.
@@ -72,11 +74,15 @@ by accident.
   checksum) and its patch; `check_vendored.sh` proves each directory is that release plus that patch.
   `so_sources.py` (run by `verify_so.sh`) proves the library was compiled from them and not from the registry.
 - **Build scripts (ZC-724)**: `build_so.sh` resolves a relative output directory before it changes directory,
-  takes the library from the path cargo reports, refuses an NDK whose revision is not `ANDROID_NDK_VERSION`, and
-  remaps the effective `CARGO_HOME`, `RUSTUP_HOME` and an outside target directory. `build_aar.sh` accepts only
-  `3.0.0-nu7-zchat.<n>`, refuses libraries whose `build-info.txt` names another commit, and writes
-  `SHA256SUMS`/`BUILD-INFO` only when every artifact was published from this commit by this script.
+  takes the library from the path cargo reports, refuses an NDK whose revision is not `ANDROID_NDK_VERSION`, runs
+  `check_vendored.sh` first and stops if it fails, and remaps the effective `CARGO_HOME`, `RUSTUP_HOME` and an
+  outside target directory. `build_aar.sh` accepts only `3.0.0-nu7-zchat.<n>`; refuses libraries whose
+  `build-info.txt` names another commit, says `dirty=yes`, or records another `so_sha256` than the file has; and
+  writes `SHA256SUMS`/`BUILD-INFO` only when every artifact was published from this commit by this script.
   `package_aar.py` refuses a version that is not `3.0.0-nu7-zchat.<n>` and an input its pin file lacks.
+  `verify_so.sh` fails on a NEEDED entry other than libc, libdl, liblog and libm (the `.3` set) and on an empty
+  NEEDED list. `check_vendored.sh` reads only the committed manifest, sums and `backend-lib/vendor` (no
+  environment override).
 
 ## Rebuild
 

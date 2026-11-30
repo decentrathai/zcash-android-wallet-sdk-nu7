@@ -5,7 +5,8 @@
 # Nu7), the NU7 branch id, the NU7 heights and the mainnet fee-reduction height (so_constants.py), the wallet-crate
 # versions seen in remapped source paths, that the vendored crates come from backend-lib/vendor (so_sources.py,
 # vendored.txt), the exported JNI functions (must include RustUnifiedEncoding.toRevision0 and the two RustFeeRule
-# functions, which the Kotlin layer calls), NEEDED libraries (only libc, libdl, liblog and libm, as in .3) and size.
+# functions, which the Kotlin layer calls), NEEDED libraries (only libc, libdl, liblog and libm, as in .3; none at all
+# fails too) and size.
 # Exit 1 if a must fails.
 set -u
 SO=${1:?usage: verify_so.sh <so>}

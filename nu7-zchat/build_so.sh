@@ -11,7 +11,8 @@
 # Output: <out>/<abi>/libzcashwalletsdk.so plus build-info.txt (default <out> = nu7-zchat/out). A relative <out> is
 # taken from the directory the script is called from.
 #
-# Refuses (ZC-724): an NDK whose source.properties revision is not ANDROID_NDK_VERSION of gradle.properties. Takes the
+# Refuses (ZC-724): an NDK whose source.properties revision is not ANDROID_NDK_VERSION of gradle.properties, and
+# vendored crates that check_vendored.sh does not accept (it runs before cargo). Takes the
 # library from the path cargo reports for this build (so CARGO_TARGET_DIR is honoured and a library of an older
 # build in backend-lib/target is never copied), and remaps the effective CARGO_HOME, RUSTUP_HOME and target dir.
 set -euo pipefail
