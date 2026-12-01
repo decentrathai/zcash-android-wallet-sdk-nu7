@@ -70,24 +70,27 @@ class CompactBlockProcessorTorTest {
         override suspend fun getBlockRange(
             heightRange: ClosedRange<BlockHeightUnsafe>,
             serviceMode: ServiceMode
-        ): Flow<Response<CompactBlockUnsafe>> = emptyFlow<Response<CompactBlockUnsafe>>().also {
+        ): Flow<Response<CompactBlockUnsafe>> {
             record("getBlockRange", serviceMode)
+            return emptyFlow()
         }
 
         override suspend fun fetchUtxos(
             tAddresses: List<String>,
             startHeight: BlockHeightUnsafe,
             serviceMode: ServiceMode
-        ): Flow<Response<GetAddressUtxosReplyUnsafe>> = emptyFlow<Response<GetAddressUtxosReplyUnsafe>>().also {
+        ): Flow<Response<GetAddressUtxosReplyUnsafe>> {
             record("fetchUtxos", serviceMode)
+            return emptyFlow()
         }
 
         override suspend fun getTAddressTransactions(
             tAddress: String,
             blockHeightRange: ClosedRange<BlockHeightUnsafe>,
             serviceMode: ServiceMode
-        ): Flow<Response<RawTransactionUnsafe>> = emptyFlow<Response<RawTransactionUnsafe>>().also {
+        ): Flow<Response<RawTransactionUnsafe>> {
             record("getTAddressTransactions", serviceMode)
+            return emptyFlow()
         }
 
         override suspend fun getSubtreeRoots(
@@ -95,8 +98,9 @@ class CompactBlockProcessorTorTest {
             shieldedProtocol: ShieldedProtocolEnum,
             maxEntries: UInt,
             serviceMode: ServiceMode
-        ): Flow<Response<SubtreeRootUnsafe>> = emptyFlow<Response<SubtreeRootUnsafe>>().also {
+        ): Flow<Response<SubtreeRootUnsafe>> {
             record("getSubtreeRoots $shieldedProtocol", serviceMode)
+            return emptyFlow()
         }
 
         override suspend fun observeMempool(serviceMode: ServiceMode): Flow<Response<RawTransactionUnsafe>> =
@@ -176,17 +180,18 @@ class CompactBlockProcessorTorTest {
 
             // Transparent receivers: UTXOs (sends the wallet's t-addresses) and the t-address transaction history.
             processor.refreshUtxos(mock(Account::class.java), BlockHeight(BATCH_START))
-            processor.transparentAddressTransactions(
-                TransactionDataRequest.TransactionsInvolvingAddress(
-                    address = T_ADDRESS,
-                    startHeight = BlockHeight(BATCH_START),
-                    endHeight = BlockHeight(BATCH_END),
-                    requestAt = null,
-                    txStatusFilter = TransactionStatusFilter.All,
-                    outputStatusFilter = OutputStatusFilter.All
-                ),
-                fixture.downloader
-            ).toList()
+            processor
+                .transparentAddressTransactions(
+                    TransactionDataRequest.TransactionsInvolvingAddress(
+                        address = T_ADDRESS,
+                        startHeight = BlockHeight(BATCH_START),
+                        endHeight = BlockHeight(BATCH_END),
+                        requestAt = null,
+                        txStatusFilter = TransactionStatusFilter.All,
+                        outputStatusFilter = OutputStatusFilter.All
+                    ),
+                    fixture.downloader
+                ).toList()
 
             // The mempool observer runs until the processor stops; record its first call, then stop it.
             val mempool = launch { processor.startObservingMempool() }
