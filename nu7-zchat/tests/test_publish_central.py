@@ -29,7 +29,7 @@ ARTIFACTS = ("lightwallet-client", "zcash-android-backend", "zcash-android-sdk",
 PINNED_SUFFIXES = (".aar", ".pom", ".module", "-sources.jar")
 CRED_VARS = ("ORG_GRADLE_PROJECT_mavenCentralUsername", "ORG_GRADLE_PROJECT_mavenCentralPassword",
              "ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY", "ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD")
-FAKE_PASSWORD = "portal-password-for-tests"
+FAKE_PORTAL_VALUE = "not-a-real-portal-value"
 
 
 def content(artifact, suffix, javadoc=False):
@@ -183,7 +183,7 @@ class PublishCentralTest(unittest.TestCase):
 
     def test_a_real_run_needs_the_version_tag(self):
         r = self.box.run(ORG_GRADLE_PROJECT_mavenCentralUsername="user",
-                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PASSWORD,
+                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PORTAL_VALUE,
                          ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY="a2V5")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn(f"tag v{VERSION}", r.stderr)
@@ -192,7 +192,7 @@ class PublishCentralTest(unittest.TestCase):
         git(self.box.sdk, "tag", f"v{VERSION}")
         key = self.box.signing_key()
         r = self.box.run(ORG_GRADLE_PROJECT_mavenCentralUsername="user",
-                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PASSWORD,
+                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PORTAL_VALUE,
                          ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY=key,
                          ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD="",
                          CENTRAL_PORTAL_URL="https://portal.invalid")
@@ -203,9 +203,9 @@ class PublishCentralTest(unittest.TestCase):
         self.assertIn("publishingType=USER_MANAGED", curl[0])
         self.assertIn("https://portal.invalid/api/v1/publisher/upload", curl[0])
         self.assertIn(f"bundle=@", curl[0])
-        token = base64.b64encode(f"user:{FAKE_PASSWORD}".encode()).decode()
+        token = base64.b64encode(f"user:{FAKE_PORTAL_VALUE}".encode()).decode()
         self.assertNotIn(token, calls)
-        self.assertNotIn(FAKE_PASSWORD, calls)
+        self.assertNotIn(FAKE_PORTAL_VALUE, calls)
         self.assertIn(f"Authorization: Bearer {token}", (self.box.root / "calls.log.stdin").read_text())
         # Gradle (build_aar.sh) never sees the credentials or the key.
         self.assertNotIn("build_aar saw", calls)
