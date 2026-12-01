@@ -27,6 +27,7 @@ import co.electriccoin.lightwallet.client.model.Response
 import co.electriccoin.lightwallet.client.model.ShieldedProtocolEnum
 import co.electriccoin.lightwallet.client.model.SubtreeRootUnsafe
 import co.electriccoin.lightwallet.client.model.TreeStateUnsafe
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.toList
@@ -54,6 +55,7 @@ import kotlin.test.assertTrue
  * connection for `ServiceMode.Direct` and a Tor connection for every other mode, so recording the mode of each call
  * records whether a direct connection would have been opened.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class CompactBlockProcessorTorTest {
     private class RecordingClient : CombinedWalletClient by mock(CombinedWalletClient::class.java) {
         val calls: MutableList<String> = Collections.synchronizedList(mutableListOf())
