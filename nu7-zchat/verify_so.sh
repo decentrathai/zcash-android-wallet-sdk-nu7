@@ -4,8 +4,8 @@
 # Prints: LOAD segment alignment (must all be 0x4000 = 16 KB), the network-upgrade names it carries (must include
 # Nu7), the NU7 branch id, the NU7 heights and the mainnet fee-reduction height (so_constants.py), the wallet-crate
 # versions seen in remapped source paths, that the vendored crates come from backend-lib/vendor (so_sources.py,
-# vendored.txt), the exported JNI functions (must include RustUnifiedEncoding.toRevision0 and the two RustFeeRule
-# functions, which the Kotlin layer calls), NEEDED libraries (only libc, libdl, liblog and libm, as in .3; none at all
+# vendored.txt), the exported JNI functions (must include RustUnifiedEncoding.toRevision0, the two RustFeeRule
+# functions and the three TorWalletClient stream functions, which the Kotlin layer calls), NEEDED libraries (only libc, libdl, liblog and libm, as in .3; none at all
 # fails too) and size.
 # Exit 1 if a must fails.
 set -u
@@ -49,6 +49,11 @@ echo "exported JNI functions: $(echo "$jni" | grep -c '^Java_')"
 for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustFeeRule_conventionalFee; do
   echo "$jni" | grep -qx "Java_cash_z_ecc_android_sdk_internal_jni_$fn" ||
     { echo "FAIL: ${fn/_/.} is not exported"; fail=1; }
+done
+# The Tor streams of TorWalletClient (ZC-3069): without them, sync with Tor on fails at its first block download.
+for fn in openStream nextStreamMessage freeStream; do
+  echo "$jni" | grep -qx "Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_$fn" ||
+    { echo "FAIL: TorWalletClient.$fn is not exported"; fail=1; }
 done
 needed=$("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]')
 echo "NEEDED: $(echo "$needed" | tr '\n' ' ')"

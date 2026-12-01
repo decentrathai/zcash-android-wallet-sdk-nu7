@@ -1,12 +1,12 @@
 # NU7 build of the Zcash Android SDK 3.0.0 (ZChat)
 
-This branch (`publish/nu7-zchat-4`, built on `publish/nu7-zchat-3`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
+This branch (`publish/nu7-zchat-5`, built on `publish/nu7-zchat-4`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
 v3.0.0 (MIT) with its native library rebuilt against the NU7 releases of librustzcash and one small Kotlin change
 that goes with it. It is built and used by ZChat. It is **not** an Electric Coin Co. or ZODL release; if the official
 SDK ships NU7 support in time, ZChat moves to it.
 
-Version `3.0.0-nu7-zchat.4` is built from this branch (`.3` from `publish/nu7-zchat-3`; what `.4` adds is
-listed under "Changes in .4" below): `zcash-android-backend`, `zcash-android-sdk`,
+Version `3.0.0-nu7-zchat.5` is built from this branch (`.4` from `publish/nu7-zchat-4`, `.3` from
+`publish/nu7-zchat-3`; what `.4` and `.5` add is listed under "Changes in .4" and "Changes in .5" below): `zcash-android-backend`, `zcash-android-sdk`,
 `zcash-android-sdk-incubator` and `lightwallet-client`, each as `.aar`, `.pom`, `.module` and `-sources.jar`. An app
 changes the SDK version and adds the repository that holds these files; no app code changes. (Version `.1` was the
 official 3.0.0 AARs with only the native libraries replaced; `package_aar.py` built it and stays here for that.
@@ -84,6 +84,32 @@ by accident.
   NEEDED list. `check_vendored.sh` reads only the committed manifest, sums and `backend-lib/vendor` (no
   environment override).
 
+## Changes in .5
+
+- **Tor covers every lightwalletd call (ZC-3069)**: with Tor on, `CompactBlockProcessor` made six lightwalletd calls
+  directly, so the server saw the user's IP address next to the wallet's transparent addresses. Each now goes
+  through Tor when Tor is on (`sdkFlags ifTor ...`), and stays direct when Tor is off:
+  - block download (`GetBlockRange`), tree state (`GetTreeState`) and subtree roots (`GetSubtreeRoots`): the
+    default Tor connection, like the chain-tip and server-info calls of sync;
+  - UTXOs of the transparent receivers (`GetAddressUtxosStream`, sends the account's t-addresses) and the
+    transactions of one t-address (`GetTaddressTxids`): a new Tor connection for each call, freed after it;
+  - the mempool stream (`GetMempoolStream`): a Tor connection of its own (group `CompactBlockProcessor.mempool`),
+    reopened after each block like the direct stream.
+  The five server-streaming calls had no Tor path: `CombinedWalletClientImpl` refused every Tor mode for them. The
+  native library now streams them over the Tor lightwalletd connection (`tor.rs` `LwdConn::open_stream` /
+  `LwdStream::next_message`; JNI `TorWalletClient.openStream`, `nextStreamMessage`, `freeStream`, which
+  `verify_so.sh` requires): the Kotlin side sends the same request message the direct client sends, reads one
+  message at a time (each start and each message waits at most 90 s, the direct client's streaming deadline) and
+  keeps the server's gRPC status code in its failures, so a server without a pool's subtree roots is still
+  accepted. If Tor cannot be used, the call fails as a Tor failure; it never falls back to a direct call.
+  `lightwallet-client` is unchanged (its interface already takes a service mode for each call).
+  Not covered: the Sapling parameter download from download.z.cash (`SaplingParamTool`) is still direct (ZC-3167).
+- **Maven Central upload (ZC-3081)**: `publish_central.sh` uploads the sixteen `build_aar.sh` files unchanged (all
+  of them, `.module` included, must equal `EXPECTED-SHA256SUMS` before anything is signed) plus the javadoc jars as
+  extra files, through the Central Portal API, so the sums on Maven Central are the sums an app pins. Before, the
+  Gradle plugin rebuilt the files with the javadoc jars on and the `.module` files recorded them.
+  `publish_central.sh --dry-run` builds and signs the same bundle with a throwaway key and uploads nothing.
+
 ## Rebuild
 
 Needs Linux x86_64, rustup, JDK 17, the Android SDK with NDK 27.0.12077973 (`ANDROID_HOME`), Python 3 and network
@@ -99,7 +125,7 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   nu7-zchat/build_so.sh "$abi"
   nu7-zchat/verify_so.sh "nu7-zchat/out/$abi/libzcashwalletsdk.so"
 done
-nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.4 /path/to/maven-repo nu7-zchat/out
+nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.5 /path/to/maven-repo nu7-zchat/out
 ```
 
 - `build_so.sh` mirrors the Gradle `cargo {}` block of `backend-lib/build.gradle.kts` (release profile, API 27,
@@ -163,9 +189,12 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
   `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`.
 - Scripts and lock policy: `python3 -m unittest discover -s nu7-zchat/tests` (sandboxed, nothing is built);
   `nu7-zchat/audit_gate.sh`; `nu7-zchat/check_vendored.sh`.
-- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 147 tests (`FeeRuleToolTest` 4 and
-  `FastestServerFetcherTorTest` 2 are new in `.4`; before: 141) (`StoredAddressNormalizerTest` is 3 of
-  them) and `:backend-lib:testReleaseUnitTest` 34 tests. One upstream class, `ConversionsTest`, is written for
+- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 149 tests (`CompactBlockProcessorTorTest` 2 is new
+  in `.5`; `FeeRuleToolTest` 4 and `FastestServerFetcherTorTest` 2 are new in `.4`; before: 141)
+  (`StoredAddressNormalizerTest` is 3 of them) and `:backend-lib:testReleaseUnitTest` 38 tests
+  (`CombinedWalletClientImplTorTest` 4 is new in `.5`). Rust: `tor::stream_tests` (3, new in `.5`) checks the
+  stream method numbers, the request decoding and the status codes the Kotlin side reads.
+  `nu7-zchat/tests/test_publish_central.py` (5, new in `.5`) runs `publish_central.sh` in a sandbox. One upstream class, `ConversionsTest`, is written for
   JUnit 5 and is not picked up by the module's JUnit 4 runner; that is unchanged from 3.0.0.
 - Not covered by these: the JNI call from Kotlin (`RustUnifiedEncoding.toRevision0` is tested in Rust, and its
   export is checked in each library, but no instrumented test calls it on a device), and the SDK's own

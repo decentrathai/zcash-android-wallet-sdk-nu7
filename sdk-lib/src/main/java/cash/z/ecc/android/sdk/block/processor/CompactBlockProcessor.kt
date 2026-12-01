@@ -445,8 +445,9 @@ class CompactBlockProcessor internal constructor(
     suspend fun startObservingMempool() {
         channelFlow<Unit> {
             launch {
+                // ZC-3069: through Tor when Tor is on, on a Tor connection of its own.
                 downloader
-                    .observeMempool(ServiceMode.Direct)
+                    .observeMempool(sdkFlags ifTor ServiceMode.Group(TOR_GROUP_MEMPOOL))
                     .filterIsInstance<Response.Success<RawTransactionUnsafe>>()
                     .map { RawTransaction.new(it.result) }
                     .collect { mempoolTransaction ->
@@ -1081,7 +1082,9 @@ class CompactBlockProcessor internal constructor(
                 .fetchUtxos(
                     tAddresses = tAddresses,
                     startHeight = BlockHeightUnsafe.from(startHeight),
-                    serviceMode = ServiceMode.Direct
+                    // ZC-3069: the request names the account's transparent addresses; with Tor on it goes through
+                    // a new Tor connection that nothing else uses.
+                    serviceMode = sdkFlags ifTor ServiceMode.UniqueTor
                 ).onEach { response ->
                     when (response) {
                         is Response.Success -> {
@@ -1169,6 +1172,11 @@ class CompactBlockProcessor internal constructor(
          * UTXOs fetching default attempts at retrying.
          */
         internal const val UTXO_FETCH_RETRIES = 3
+
+        /**
+         * The Tor connection group of the mempool stream (ZC-3069), kept apart from the sync connection.
+         */
+        internal const val TOR_GROUP_MEMPOOL = "CompactBlockProcessor.mempool"
 
         /**
          * Latest block height fetching default attempts at retrying.
@@ -1453,7 +1461,7 @@ class CompactBlockProcessor internal constructor(
                             startIndex = startIndex,
                             shieldedProtocol = shieldedProtocol,
                             maxEntries = UInt.MIN_VALUE,
-                            serviceMode = ServiceMode.Direct
+                            serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
                         ).onEach { response ->
                             when (response) {
                                 is Response.Success -> {
@@ -2048,7 +2056,7 @@ class CompactBlockProcessor internal constructor(
             downloadedBlocks =
                 downloader.downloadBlockRange(
                     heightRange = batch.range,
-                    serviceMode = ServiceMode.Direct
+                    serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
                 )
         }
         traceScope.end()
@@ -2082,7 +2090,7 @@ class CompactBlockProcessor internal constructor(
                 val response =
                     downloader.getTreeState(
                         height = BlockHeightUnsafe(height.value),
-                        serviceMode = ServiceMode.Direct
+                        serviceMode = sdkFlags ifTor ServiceMode.DefaultTor
                     )
             ) {
                 is Response.Success -> {
@@ -2363,7 +2371,8 @@ class CompactBlockProcessor internal constructor(
                 downloader.getTAddressTransactions(
                     transparentAddress = transactionRequest.address,
                     blockHeightRange = requestedRange,
-                    serviceMode = ServiceMode.Direct
+                    // ZC-3069: one new Tor connection per transparent address when Tor is on.
+                    serviceMode = sdkFlags ifTor ServiceMode.UniqueTor
                 )
         }
         traceScope.end()

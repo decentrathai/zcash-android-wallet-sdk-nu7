@@ -3628,6 +3628,68 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_fre
     }
 }
 
+/// Starts a server-streaming lightwalletd call over this Tor connection (ZC-3069): `method` is one of the
+/// `TorWalletClient.STREAM_*` numbers and `request` the protobuf-encoded request message. Returns a handle that
+/// `nextStreamMessage` reads and `freeStream` frees; it stays valid after the connection is freed.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_openStream<'local>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    lwd_conn: jlong,
+    method: jint,
+    request: JByteArray<'local>,
+) -> jlong {
+    let res = catch_unwind(&mut env, |env| {
+        let lwd_conn = ptr::with_exposed_provenance_mut::<crate::tor::LwdConn>(lwd_conn as usize);
+        let lwd_conn = unsafe { lwd_conn.as_mut() }
+            .ok_or_else(|| anyhow!("A Tor lightwalletd connection is required"))?;
+
+        let method = crate::tor::StreamMethod::try_from(method)?;
+        let request = utils::java_bytes_to_rust(env, &request)?;
+        let stream = lwd_conn.open_stream(method, &request)?;
+
+        Ok(Box::into_raw(Box::new(stream)).expose_provenance() as jlong)
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// Returns the next message of a stream started with `openStream`, protobuf-encoded, or `null` when the server
+/// has ended the stream.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_nextStreamMessage<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    stream: jlong,
+) -> jbyteArray {
+    let res = catch_unwind(&mut env, |env| {
+        let stream = ptr::with_exposed_provenance_mut::<crate::tor::LwdStream>(stream as usize);
+        let stream =
+            unsafe { stream.as_mut() }.ok_or_else(|| anyhow!("A Tor lightwalletd stream is required"))?;
+
+        match stream.next_message()? {
+            Some(message) => Ok(utils::rust_bytes_to_java(env, &message)?.into_raw()),
+            None => Ok(ptr::null_mut()),
+        }
+    });
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// Frees a stream started with `openStream`.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_freeStream<'local>(
+    _: JNIEnv<'local>,
+    _: JClass<'local>,
+    stream: jlong,
+) {
+    let stream = ptr::with_exposed_provenance_mut::<crate::tor::LwdStream>(stream as usize);
+    if !stream.is_null() {
+        let s = unsafe { Box::from_raw(stream) };
+        drop(s);
+    }
+}
+
 /// Returns information about this lightwalletd instance and the blockchain.
 #[unsafe(no_mangle)]
 pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_model_TorWalletClient_getServerInfo<

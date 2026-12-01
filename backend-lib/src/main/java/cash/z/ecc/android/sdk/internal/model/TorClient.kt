@@ -130,7 +130,12 @@ class TorClient private constructor(
      * This client is isolated from any other Tor usage. Queries made with this client are
      * not isolated from each other; use `createIsolatedWalletClient()` if you need this.
      */
-    suspend fun createWalletClient(endpoint: String): PartialTorWalletClient =
+    suspend fun createWalletClient(endpoint: String): PartialTorWalletClient = createTorWalletClient(endpoint)
+
+    /**
+     * [createWalletClient] with its concrete type, which also makes the streaming calls over Tor (ZC-3069).
+     */
+    internal suspend fun createTorWalletClient(endpoint: String): TorWalletClient =
         accessMutex.withLock {
             withContext(Dispatchers.IO) {
                 checkNotNull(nativeHandle) { "TorClient is disposed" }

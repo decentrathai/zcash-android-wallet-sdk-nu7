@@ -17,7 +17,10 @@ import co.electriccoin.lightwallet.client.model.UninitializedTorClientException
 import co.electriccoin.lightwallet.client.util.use
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -29,7 +32,7 @@ class CombinedWalletClientImpl private constructor(
     private val isolatedTorClient: LazyTorClient?,
     private val endpoint: LightWalletEndpoint,
 ) : CombinedWalletClient {
-    private val cache = mutableMapOf<ServiceMode, PartialTorWalletClient>()
+    private val cache = mutableMapOf<ServiceMode, TorWalletClient>()
 
     private val semaphore = Mutex()
 
@@ -88,63 +91,77 @@ class CombinedWalletClientImpl private constructor(
         }
     }
 
+    // ZC-3069: the five streaming calls go directly only with ServiceMode.Direct. With a Tor service mode they go
+    // through Tor (TorWalletClient streams); if Tor cannot be used, the call fails as a Tor failure and is never
+    // made directly instead.
+
     override suspend fun fetchUtxos(
         tAddresses: List<String>,
         startHeight: BlockHeightUnsafe,
         serviceMode: ServiceMode
-    ): Flow<Response<GetAddressUtxosReplyUnsafe>> {
-        require(serviceMode == ServiceMode.Direct)
-        return executeAsFlow(serviceMode) {
-            require(this is LightWalletClient)
-            fetchUtxos(tAddresses, startHeight)
+    ): Flow<Response<GetAddressUtxosReplyUnsafe>> =
+        if (serviceMode == ServiceMode.Direct) {
+            executeAsFlow(serviceMode) {
+                require(this is LightWalletClient)
+                fetchUtxos(tAddresses, startHeight)
+            }
+        } else {
+            executeAsTorFlow(serviceMode) { fetchUtxos(tAddresses, startHeight) }
         }
-    }
 
     override suspend fun getBlockRange(
         heightRange: ClosedRange<BlockHeightUnsafe>,
         serviceMode: ServiceMode
-    ): Flow<Response<CompactBlockUnsafe>> {
-        require(serviceMode == ServiceMode.Direct)
-        return executeAsFlow(serviceMode) {
-            require(this is LightWalletClient)
-            getBlockRange(heightRange)
+    ): Flow<Response<CompactBlockUnsafe>> =
+        if (serviceMode == ServiceMode.Direct) {
+            executeAsFlow(serviceMode) {
+                require(this is LightWalletClient)
+                getBlockRange(heightRange)
+            }
+        } else {
+            executeAsTorFlow(serviceMode) { getBlockRange(heightRange) }
         }
-    }
 
     override suspend fun getTAddressTransactions(
         tAddress: String,
         blockHeightRange: ClosedRange<BlockHeightUnsafe>,
         serviceMode: ServiceMode
-    ): Flow<Response<RawTransactionUnsafe>> {
-        require(serviceMode == ServiceMode.Direct)
-        return executeAsFlow(serviceMode) {
-            require(this is LightWalletClient)
-            getTAddressTransactions(tAddress, blockHeightRange)
+    ): Flow<Response<RawTransactionUnsafe>> =
+        if (serviceMode == ServiceMode.Direct) {
+            executeAsFlow(serviceMode) {
+                require(this is LightWalletClient)
+                getTAddressTransactions(tAddress, blockHeightRange)
+            }
+        } else {
+            executeAsTorFlow(serviceMode) { getTAddressTransactions(tAddress, blockHeightRange) }
         }
-    }
 
     override suspend fun getSubtreeRoots(
         startIndex: UInt,
         shieldedProtocol: ShieldedProtocolEnum,
         maxEntries: UInt,
         serviceMode: ServiceMode
-    ): Flow<Response<SubtreeRootUnsafe>> {
-        require(serviceMode == ServiceMode.Direct)
-        return executeAsFlow(serviceMode) {
-            require(this is LightWalletClient)
-            getSubtreeRoots(startIndex, shieldedProtocol, maxEntries)
+    ): Flow<Response<SubtreeRootUnsafe>> =
+        if (serviceMode == ServiceMode.Direct) {
+            executeAsFlow(serviceMode) {
+                require(this is LightWalletClient)
+                getSubtreeRoots(startIndex, shieldedProtocol, maxEntries)
+            }
+        } else {
+            executeAsTorFlow(serviceMode) { getSubtreeRoots(startIndex, shieldedProtocol, maxEntries) }
         }
-    }
 
     override suspend fun observeMempool(
         serviceMode: ServiceMode
-    ): Flow<Response<RawTransactionUnsafe>> {
-        require(serviceMode == ServiceMode.Direct)
-        return executeAsFlow(serviceMode) {
-            require(this is LightWalletClient)
-            observeMempool()
+    ): Flow<Response<RawTransactionUnsafe>> =
+        if (serviceMode == ServiceMode.Direct) {
+            executeAsFlow(serviceMode) {
+                require(this is LightWalletClient)
+                observeMempool()
+            }
+        } else {
+            executeAsTorFlow(serviceMode) { observeMempool() }
         }
-    }
 
     override fun reconnect() = lightWalletClient.reconnect()
 
@@ -157,6 +174,39 @@ class CombinedWalletClientImpl private constructor(
         } catch (e: UninitializedTorClientException) {
             flowOf(Response.Failure.OverTor(cause = e))
         }
+
+    /**
+     * A streaming call over Tor. The Tor client is resolved when the flow is collected: [ServiceMode.UniqueTor]
+     * gets a new Tor connection that is freed when the flow ends; [ServiceMode.DefaultTor] and
+     * [ServiceMode.Group] use the cached connection of that mode. If no Tor connection can be made, the flow emits
+     * one [Response.Failure.OverTor]; the direct client is never used.
+     */
+    private fun <T> executeAsTorFlow(
+        serviceMode: ServiceMode,
+        block: TorWalletClient.() -> Flow<Response<T>>
+    ): Flow<Response<T>> {
+        require(serviceMode != ServiceMode.Direct)
+        return flow {
+            val client =
+                try {
+                    semaphore.withLock {
+                        if (serviceMode == ServiceMode.UniqueTor) createTorWalletClient() else getOrCreate(serviceMode)
+                    }
+                } catch (e: UninitializedTorClientException) {
+                    emit(Response.Failure.OverTor(cause = e))
+                    return@flow
+                }
+            if (serviceMode == ServiceMode.UniqueTor) {
+                try {
+                    emitAll(client.block())
+                } finally {
+                    withContext(NonCancellable) { client.dispose() }
+                }
+            } else {
+                emitAll(client.block())
+            }
+        }
+    }
 
     private suspend inline fun <T> executeAsResponse(
         serviceMode: ServiceMode,
@@ -207,7 +257,7 @@ class CombinedWalletClientImpl private constructor(
         withContext(Dispatchers.Default) { cache.getOrPut(serviceMode) { createTorWalletClient() } }
 
     @Suppress("TooGenericExceptionCaught", "ThrowsCount")
-    private suspend fun createTorWalletClient(): PartialTorWalletClient {
+    private suspend fun createTorWalletClient(): TorWalletClient {
         val tor =
             try {
                 isolatedTorClient?.getOrCreate()
@@ -218,7 +268,7 @@ class CombinedWalletClientImpl private constructor(
             } ?: throw UninitializedTorClientException(NullPointerException("torClient is null"))
 
         return try {
-            tor.createWalletClient("https://${endpoint.host}:${endpoint.port}")
+            tor.createTorWalletClient("https://${endpoint.host}:${endpoint.port}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

@@ -360,6 +360,22 @@ class VerifySoNeededTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
 
 
+class VerifySoTorStreamExportsTest(VerifySoNeededTest):
+    """ZC-3069: the Tor stream functions TorWalletClient calls are exported (the fake library exports none)."""
+
+    def test_the_libraries_of_3_pass(self):
+        pass
+
+    def test_any_other_needed_library_fails(self):
+        pass
+
+    def test_the_tor_stream_functions_are_required(self):
+        r = self.verify("libdl.so liblog.so libm.so libc.so")
+        for fn in ("openStream", "nextStreamMessage", "freeStream"):
+            self.assertIn(f"FAIL: TorWalletClient.{fn} is not exported", r.stdout)
+        self.assertNotEqual(r.returncode, 0)
+
+
 class VerifySoEmptyNeededTest(VerifySoNeededTest):
     """ZC-3079: a library with no NEEDED entry at all is not what build_so.sh links (libc, libm, ...): fail."""
 
