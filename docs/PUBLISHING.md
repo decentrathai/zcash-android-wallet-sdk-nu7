@@ -2,8 +2,12 @@
 
 > **ZChat NU7 build (this fork):** the steps below are upstream's and do not apply here. This fork has no
 > deploy workflows and publishes only through `nu7-zchat/publish_central.sh`, which uploads one signed deployment
-> that is not released; someone reviews it on central.sonatype.com and presses Publish. Never use
-> `publishAndReleaseToMavenCentral` or a snapshot publish for it (see `nu7-zchat/README.md`).
+> that is not released; someone reviews it on central.sonatype.com and presses Publish. Since `.5` the script
+> uploads the sixteen `build_aar.sh` files unchanged (their sums are in `nu7-zchat/EXPECTED-SHA256SUMS`, which is
+> what an app pins) plus the javadoc jars, through the Central Portal API; `publish_central.sh --dry-run` builds and
+> signs the same bundle with a throwaway key and uploads nothing. Never use the Gradle tasks
+> `publishToMavenCentral` or `publishAndReleaseToMavenCentral`, or a snapshot publish, for it: their `.module` files
+> record the javadoc jars and do not match the pins (ZC-3081).
 
 We aim for the main branch of the repository to always be in a releasable state.
 
