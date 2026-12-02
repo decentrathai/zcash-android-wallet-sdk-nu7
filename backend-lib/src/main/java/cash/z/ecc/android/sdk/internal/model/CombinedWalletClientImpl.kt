@@ -18,6 +18,7 @@ import co.electriccoin.lightwallet.client.util.use
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -107,6 +108,8 @@ class CombinedWalletClientImpl private constructor(
                 fetchUtxos(tAddresses, startHeight)
             }
         } else {
+            // ZC-3209: refused here, as the direct client refuses it, before any Tor connection is made.
+            require(tAddresses.isNotEmpty() && tAddresses.all { it.isNotBlank() }) { "Invalid address list" }
             executeAsTorFlow(serviceMode) { fetchUtxos(tAddresses, startHeight) }
         }
 
@@ -120,6 +123,7 @@ class CombinedWalletClientImpl private constructor(
                 getBlockRange(heightRange)
             }
         } else {
+            require(!heightRange.isEmpty()) { "Empty block range: $heightRange" }
             executeAsTorFlow(serviceMode) { getBlockRange(heightRange) }
         }
 
@@ -134,6 +138,7 @@ class CombinedWalletClientImpl private constructor(
                 getTAddressTransactions(tAddress, blockHeightRange)
             }
         } else {
+            require(!blockHeightRange.isEmpty() && tAddress.isNotBlank()) { "Empty range or address" }
             executeAsTorFlow(serviceMode) { getTAddressTransactions(tAddress, blockHeightRange) }
         }
 
@@ -161,7 +166,7 @@ class CombinedWalletClientImpl private constructor(
                 observeMempool()
             }
         } else {
-            executeAsTorFlow(serviceMode) { observeMempool() }
+            observeMempoolOverTor(serviceMode)
         }
 
     override fun reconnect() = lightWalletClient.reconnect()
@@ -190,9 +195,7 @@ class CombinedWalletClientImpl private constructor(
         return flow {
             val client =
                 try {
-                    semaphore.withLock {
-                        if (serviceMode == ServiceMode.UniqueTor) createTorWalletClient() else getOrCreate(serviceMode)
-                    }
+                    torClientFor(serviceMode)
                 } catch (e: UninitializedTorClientException) {
                     emit(Response.Failure.OverTor(cause = e))
                     return@flow
@@ -208,6 +211,48 @@ class CombinedWalletClientImpl private constructor(
             }
         }
     }
+
+    /**
+     * The Tor connection of a streaming call. ZC-3206: a new [ServiceMode.UniqueTor] connection is made without
+     * holding [semaphore] (building a Tor connection takes seconds and would hold up every other call); the cached
+     * connections of the other modes are looked up under it.
+     */
+    private suspend fun torClientFor(serviceMode: ServiceMode): TorWalletClient =
+        if (serviceMode == ServiceMode.UniqueTor) {
+            createTorWalletClient()
+        } else {
+            semaphore.withLock { getOrCreate(serviceMode) }
+        }
+
+    /**
+     * ZC-3205: the mempool over Tor does not end when no Tor connection can be made (Tor still starting, a failed
+     * circuit): it tries again after [TorWalletClient.mempoolRetryDelay], and opens another connection when the one
+     * it used is disposed. Runs until cancelled; failures are not emitted, as with the direct observer.
+     */
+    @Suppress("SwallowedException")
+    private fun observeMempoolOverTor(serviceMode: ServiceMode): Flow<Response<RawTransactionUnsafe>> =
+        flow {
+            var failures = 0
+            while (true) {
+                val client =
+                    try {
+                        torClientFor(serviceMode)
+                    } catch (e: UninitializedTorClientException) {
+                        null
+                    }
+                if (client == null) {
+                    failures++
+                } else {
+                    failures = 0
+                    try {
+                        emitAll(client.observeMempool())
+                    } finally {
+                        if (serviceMode == ServiceMode.UniqueTor) withContext(NonCancellable) { client.dispose() }
+                    }
+                }
+                delay(TorWalletClient.mempoolRetryDelay(failures))
+            }
+        }
 
     private suspend inline fun <T> executeAsResponse(
         serviceMode: ServiceMode,

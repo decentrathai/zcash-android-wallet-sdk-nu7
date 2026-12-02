@@ -19,12 +19,15 @@ import com.google.protobuf.kotlin.toByteString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 @Suppress("TooManyFunctions")
@@ -134,7 +137,7 @@ class TorWalletClient private constructor(
      * The server-streaming calls the direct client makes, over this Tor connection (ZC-3069). Each request is the
      * message `LightWalletClientImpl` sends for the same call; a failure is emitted as the last element.
      */
-    fun getBlockRange(heightRange: ClosedRange<BlockHeightUnsafe>): Flow<Response<CompactBlockUnsafe>> {
+    internal fun getBlockRange(heightRange: ClosedRange<BlockHeightUnsafe>): Flow<Response<CompactBlockUnsafe>> {
         require(!heightRange.isEmpty()) { "Empty block range: $heightRange" }
         val request =
             Service.BlockRange
@@ -142,12 +145,14 @@ class TorWalletClient private constructor(
                 .setStart(Service.BlockID.newBuilder().setHeight(heightRange.start.value))
                 .setEnd(Service.BlockID.newBuilder().setHeight(heightRange.endInclusive.value))
                 .build()
-        return stream(STREAM_BLOCK_RANGE, request.toByteArray()) {
+        // ZC-3203: a range of n heights gives at most n blocks.
+        val maxBlocks = heightRange.endInclusive.value - heightRange.start.value + 1
+        return stream(STREAM_BLOCK_RANGE, request.toByteArray(), maxBlocks) {
             CompactBlockUnsafe.new(CompactFormats.CompactBlock.parseFrom(it))
         }
     }
 
-    fun fetchUtxos(
+    internal fun fetchUtxos(
         tAddresses: List<String>,
         startHeight: BlockHeightUnsafe
     ): Flow<Response<GetAddressUtxosReplyUnsafe>> {
@@ -158,12 +163,12 @@ class TorWalletClient private constructor(
                 .addAllAddresses(tAddresses)
                 .setStartHeight(startHeight.value)
                 .build()
-        return stream(STREAM_ADDRESS_UTXOS, request.toByteArray()) {
+        return stream(STREAM_ADDRESS_UTXOS, request.toByteArray(), MAX_UTXOS) {
             GetAddressUtxosReplyUnsafe.new(Service.GetAddressUtxosReply.parseFrom(it))
         }
     }
 
-    fun getTAddressTransactions(
+    internal fun getTAddressTransactions(
         tAddress: String,
         blockHeightRange: ClosedRange<BlockHeightUnsafe>
     ): Flow<Response<RawTransactionUnsafe>> {
@@ -178,12 +183,12 @@ class TorWalletClient private constructor(
                         .setStart(Service.BlockID.newBuilder().setHeight(blockHeightRange.start.value))
                         .setEnd(Service.BlockID.newBuilder().setHeight(blockHeightRange.endInclusive.value))
                 ).build()
-        return stream(STREAM_TADDRESS_TRANSACTIONS, request.toByteArray()) {
+        return stream(STREAM_TADDRESS_TRANSACTIONS, request.toByteArray(), MAX_TADDRESS_TRANSACTIONS) {
             RawTransactionUnsafe.new(Service.RawTransaction.parseFrom(it))
         }
     }
 
-    fun getSubtreeRoots(
+    internal fun getSubtreeRoots(
         startIndex: UInt,
         shieldedProtocol: ShieldedProtocolEnum,
         maxEntries: UInt
@@ -195,17 +200,20 @@ class TorWalletClient private constructor(
                 .setShieldedProtocol(shieldedProtocol.toProtocol())
                 .setMaxEntries(maxEntries.toInt())
                 .build()
-        return stream(STREAM_SUBTREE_ROOTS, request.toByteArray()) {
+        // ZC-3203: no more roots than the request asks for, and never more than the cap.
+        val maxRoots =
+            if (maxEntries == 0u || maxEntries.toLong() > MAX_SUBTREE_ROOTS) MAX_SUBTREE_ROOTS else maxEntries.toLong()
+        return stream(STREAM_SUBTREE_ROOTS, request.toByteArray(), maxRoots) {
             SubtreeRootUnsafe.new(Service.SubtreeRoot.parseFrom(it))
         }
     }
 
     /**
      * Mempool transactions over Tor, like the direct client's observeMempool: the server ends the stream at each
-     * new block, and it is opened again after a second; after a failure, after one second and then 30 seconds.
-     * Failures are not emitted. Runs until cancelled.
+     * new block, and it is opened again after a second; after failures, as [mempoolRetryDelay] says. Failures are
+     * not emitted. Runs until cancelled or until this client is disposed (ZC-3205: the caller then opens another).
      */
-    fun observeMempool(): Flow<Response<RawTransactionUnsafe>> =
+    internal fun observeMempool(): Flow<Response<RawTransactionUnsafe>> =
         flow {
             val request =
                 Service.Empty
@@ -213,47 +221,59 @@ class TorWalletClient private constructor(
                     .build()
                     .toByteArray()
             var failures = 0
-            while (true) {
+            while (nativeHandle != null) {
                 var failed = false
-                stream(STREAM_MEMPOOL, request) { RawTransactionUnsafe.new(Service.RawTransaction.parseFrom(it)) }
-                    .collect { response ->
-                        when (response) {
-                            is Response.Success -> emit(response)
-                            is Response.Failure -> failed = true
-                        }
+                val transactions =
+                    stream(STREAM_MEMPOOL, request, MAX_MEMPOOL_TRANSACTIONS) {
+                        RawTransactionUnsafe.new(Service.RawTransaction.parseFrom(it))
                     }
+                transactions.collect { response ->
+                    when (response) {
+                        is Response.Success -> emit(response)
+                        is Response.Failure -> failed = true
+                    }
+                }
                 failures = if (failed) failures + 1 else 0
-                delay(if (failures > 1) 30.seconds else 1.seconds)
+                delay(mempoolRetryDelay(failures))
             }
         }
 
     /**
      * Opens one server stream under [semaphore] and reads it outside of it, so that other calls on this connection
      * are not held up while the stream waits for messages. The stream is freed when the flow ends, fails or is
-     * cancelled. No exception leaves the flow: a failure becomes its last element.
+     * cancelled, also when the collector is cancelled while the stream opens (ZC-3204: the open runs to its end and
+     * the handle is freed). A stream that sends more than [maxMessages] messages fails (ZC-3203). No exception leaves
+     * the flow: a failure becomes its last element.
      */
-    @Suppress("TooGenericExceptionCaught", "LoopWithTooManyJumpStatements")
+    @Suppress("TooGenericExceptionCaught", "LoopWithTooManyJumpStatements", "CyclomaticComplexMethod")
     private fun <T> stream(
         method: Int,
         request: ByteArray,
+        maxMessages: Long,
         decode: (ByteArray) -> T
     ): Flow<Response<T>> =
         flow {
+            // ZC-3204: the handle is kept here as soon as the open returns. When the collector is cancelled meanwhile,
+            // withContext drops its result on the way back (prompt cancellation), so it is freed from here.
+            var opened: Long? = null
             val handle =
                 try {
                     semaphore.withLock {
-                        withContext(Dispatchers.IO) {
+                        withContext(NonCancellable + Dispatchers.IO) {
                             val nativeHandle = checkNotNull(nativeHandle) { "TorWalletClient is disposed" }
-                            native.openStream(nativeHandle, method, request)
+                            native.openStream(nativeHandle, method, request).also { opened = it }
                         }
                     }
                 } catch (e: CancellationException) {
+                    opened?.let { withContext(NonCancellable + Dispatchers.IO) { native.freeStream(it) } }
                     throw e
                 } catch (e: Exception) {
                     emit(streamFailure(e))
                     return@flow
                 }
             try {
+                currentCoroutineContext().ensureActive()
+                var count = 0L
                 while (true) {
                     val message =
                         try {
@@ -264,6 +284,11 @@ class TorWalletClient private constructor(
                             emit(streamFailure(e))
                             break
                         }
+                    if (count == maxMessages) {
+                        emit(Response.Failure.OverTor(cause = StreamLimitException(method, maxMessages)))
+                        break
+                    }
+                    count++
                     val decoded =
                         try {
                             decode(message)
@@ -331,6 +356,22 @@ class TorWalletClient private constructor(
         internal const val STREAM_TADDRESS_TRANSACTIONS = 2
         internal const val STREAM_SUBTREE_ROOTS = 3
         internal const val STREAM_MEMPOOL = 4
+
+        // ZC-3203: the most messages a stream may bring when its request sets no smaller limit. Mainnet has a few
+        // hundred subtree roots per pool; a wallet's UTXOs and t-address transactions stay far below these.
+        internal const val MAX_SUBTREE_ROOTS = 65_536L
+        internal const val MAX_UTXOS = 100_000L
+        internal const val MAX_TADDRESS_TRANSACTIONS = 100_000L
+        internal const val MAX_MEMPOOL_TRANSACTIONS = 100_000L
+
+        /**
+         * The wait before the mempool stream is opened again: one second after a stream that ended normally and after
+         * the first two failures in a row, 30 seconds after that, as the direct client's observeMempool waits.
+         */
+        internal fun mempoolRetryDelay(failures: Int): Duration =
+            if (failures >= MEMPOOL_FAST_RETRIES + 1) 30.seconds else 1.seconds
+
+        private const val MEMPOOL_FAST_RETRIES = 2
 
         private val STATUS_ERROR = Regex("^lightwalletd status (\\d+): (.*)$", RegexOption.DOT_MATCHES_ALL)
 
@@ -468,3 +509,9 @@ internal interface TorStreamNative {
 
     fun freeConnection(connection: Long)
 }
+
+/** A Tor stream that brought more messages than its request can ask for (ZC-3203). */
+internal class StreamLimitException(
+    method: Int,
+    maxMessages: Long
+) : IllegalStateException("lightwalletd stream $method sent more than $maxMessages messages")
