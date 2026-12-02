@@ -1315,7 +1315,7 @@ internal class OrchardMigrationSdkImpl(
                 client.submitTransaction(
                     FirstClassByteArray(rawTx),
                     FirstClassByteArray(txId),
-                    SdkFlags(isTorEnabled = useTor && torClient != null, isExchangeRateEnabled = false),
+                    migrationSdkFlags(useTor = useTor, torClientAvailable = torClient != null),
                 )
             }
         } finally {
@@ -1343,7 +1343,7 @@ internal class OrchardMigrationSdkImpl(
     ): Long {
         val torClient = if (useTor) torClientLazy.getInstance(Unit) else null
         val client = WalletClientFactory(context, torClient?.let { resolved -> LazyTorClient { resolved } }).create(endpoint)
-        val sdkFlags = SdkFlags(isTorEnabled = useTor && torClient != null, isExchangeRateEnabled = false)
+        val sdkFlags = migrationSdkFlags(useTor = useTor, torClientAvailable = torClient != null)
         return try {
             parseObservedTipResponse(
                 client.getLatestBlockHeight(sdkFlags ifTor ServiceMode.Group("migration-observed-tip"))
@@ -1834,3 +1834,18 @@ private fun JniMigrationState.toPublic(): MigrationState =
         is JniMigrationState.RequiresAttention -> MigrationState.RequiresAttention(reason.toPublic())
         is JniMigrationState.Complete -> MigrationState.Complete
     }
+
+/**
+ * The SDK flags of the migration's own network calls (broadcast, observed tip). ZC-3210: with Tor asked for they say
+ * Tor even when the migration's Tor client could not be made, so the call fails as a Tor failure instead of going
+ * directly.
+ */
+internal fun migrationSdkFlags(
+    useTor: Boolean,
+    torClientAvailable: Boolean
+): SdkFlags {
+    if (useTor && !torClientAvailable) {
+        Twig.warn { "Migration: Tor is on but its Tor client is unavailable; the call fails instead of going direct" }
+    }
+    return SdkFlags(isTorEnabled = useTor, isExchangeRateEnabled = false)
+}
