@@ -20,11 +20,14 @@
 # for this run (and deleted with it), and a checkout without the version tag is allowed. The bundle and the records
 # stay in nu7-zchat/out/central-<version>/ for inspection.
 #
-# Credentials (real run) come only from the environment, never from a file in this repository:
-#   ORG_GRADLE_PROJECT_mavenCentralUsername, ORG_GRADLE_PROJECT_mavenCentralPassword   (Portal user token)
-#   ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY            (base64 of the ASCII-armored secret signing key, on ONE line)
-#   ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD   (its passphrase; empty for none)
-# CENTRAL_PORTAL_URL overrides https://central.sonatype.com (tests only).
+# Credentials (real run) come only from the environment, never from a file in this repository. They are not
+# ORG_GRADLE_PROJECT_* variables (every Gradle run on the machine would read those), and the fork's Gradle build
+# refuses its Maven Central tasks altogether:
+#   ZCHAT_CENTRAL_USERNAME, ZCHAT_CENTRAL_PASSWORD   (Portal user token)
+#   ZCHAT_CENTRAL_SIGNING_KEY            (base64 of the ASCII-armored secret signing key, on ONE line)
+#   ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD   (its passphrase; empty for none)
+# CENTRAL_PORTAL_URL overrides https://central.sonatype.com only together with NU7_PUBLISH_CENTRAL_TEST=1 (tests);
+# curl talks HTTPS only (--proto =https).
 set -euo pipefail
 USAGE='usage: publish_central.sh [--dry-run] <version> <so-dir>'
 DRY_RUN=0
@@ -32,13 +35,19 @@ if [ "${1:-}" = --dry-run ]; then DRY_RUN=1; shift; fi
 VERSION=${1:?$USAGE}
 SO_DIR=$(cd "${2:?$USAGE}" && pwd)
 SDK=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-PORTAL=${CENTRAL_PORTAL_URL:-https://central.sonatype.com}
+PORTAL=https://central.sonatype.com
+if [ -n "${CENTRAL_PORTAL_URL:-}" ] && [ "$CENTRAL_PORTAL_URL" != "$PORTAL" ]; then
+  [ "${NU7_PUBLISH_CENTRAL_TEST:-}" = 1 ] ||
+    { echo "publish_central: CENTRAL_PORTAL_URL is for the tests only (NU7_PUBLISH_CENTRAL_TEST=1)" >&2; exit 2; }
+  PORTAL=$CENTRAL_PORTAL_URL
+fi
 ARTIFACTS=(lightwallet-client zcash-android-backend zcash-android-sdk zcash-android-sdk-incubator)
-CRED_VARS=(ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword
+CRED_VARS=(ZCHAT_CENTRAL_USERNAME ZCHAT_CENTRAL_PASSWORD ZCHAT_CENTRAL_SIGNING_KEY ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD
+  ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword
   ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD)
 
 if [ "$DRY_RUN" = 0 ]; then
-  for v in ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY; do
+  for v in ZCHAT_CENTRAL_USERNAME ZCHAT_CENTRAL_PASSWORD ZCHAT_CENTRAL_SIGNING_KEY; do
     [ -n "${!v:-}" ] || { echo "publish_central: $v is not set" >&2; exit 2; }
   done
 fi
@@ -107,10 +116,10 @@ if [ "$DRY_RUN" = 1 ]; then
   gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-gen-key "nu7-zchat publish dry run <dry-run@invalid>" ed25519 sign 1d
   sign() { gpg --batch --quiet --yes --armor --detach-sign --output "$1.asc" "$1"; }
 else
-  printf '%s' "$ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY" | base64 -d | gpg --batch --quiet --import
+  printf '%s' "$ZCHAT_CENTRAL_SIGNING_KEY" | base64 -d | gpg --batch --quiet --import
   sign() {
     gpg --batch --quiet --yes --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign --output "$1.asc" "$1" \
-      3<<<"${ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD:-}"
+      3<<<"${ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD:-}"
   }
 fi
 mapfile -t FILES < <(cd "$STAGE" && find . -type f | sed 's|^\./||' | sort)
@@ -160,9 +169,9 @@ fi
 
 # 6. Upload: one deployment, USER_MANAGED (it waits for Publish on central.sonatype.com). The token goes to curl
 # on its standard input, never on its command line.
-TOKEN=$(printf '%s:%s' "$ORG_GRADLE_PROJECT_mavenCentralUsername" "$ORG_GRADLE_PROJECT_mavenCentralPassword" | base64 -w0)
+TOKEN=$(printf '%s:%s' "$ZCHAT_CENTRAL_USERNAME" "$ZCHAT_CENTRAL_PASSWORD" | base64 -w0)
 DEPLOYMENT=$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-  curl --silent --show-error --fail --config - \
+  curl --proto =https --silent --show-error --fail --config - \
     --form "bundle=@$BUNDLE" \
     "$PORTAL/api/v1/publisher/upload?name=nu7-zchat-$VERSION&publishingType=USER_MANAGED")
 unset TOKEN
