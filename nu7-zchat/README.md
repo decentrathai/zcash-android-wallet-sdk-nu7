@@ -91,24 +91,37 @@ by accident.
   through Tor when Tor is on (`sdkFlags ifTor ...`), and stays direct when Tor is off:
   - block download (`GetBlockRange`), tree state (`GetTreeState`) and subtree roots (`GetSubtreeRoots`): the
     default Tor connection, like the chain-tip and server-info calls of sync;
-  - UTXOs of the transparent receivers (`GetAddressUtxosStream`, sends the account's t-addresses) and the
-    transactions of one t-address (`GetTaddressTxids`): a new Tor connection for each call, freed after it;
+  - UTXOs of the transparent receivers (`GetAddressUtxosStream`) and the transactions of one t-address
+    (`GetTaddressTxids`): a new Tor connection for each call, freed after it. The UTXO request names all
+    transparent receivers of the account in one call, as 3.0.0 does: Tor hides the IP address, but the server
+    still sees that these addresses belong together (ZC-3208; unchanged, documented here);
   - the mempool stream (`GetMempoolStream`): a Tor connection of its own (group `CompactBlockProcessor.mempool`),
-    reopened after each block like the direct stream.
+    reopened after each block like the direct stream; while no Tor connection can be made it keeps trying (1 s,
+    1 s, then every 30 s, the direct observer's waits; ZC-3205).
   The five server-streaming calls had no Tor path: `CombinedWalletClientImpl` refused every Tor mode for them. The
   native library now streams them over the Tor lightwalletd connection (`tor.rs` `LwdConn::open_stream` /
   `LwdStream::next_message`; JNI `TorWalletClient.openStream`, `nextStreamMessage`, `freeStream`, which
   `verify_so.sh` requires): the Kotlin side sends the same request message the direct client sends, reads one
   message at a time (each start and each message waits at most 90 s, the direct client's streaming deadline) and
   keeps the server's gRPC status code in its failures, so a server without a pool's subtree roots is still
-  accepted. If Tor cannot be used, the call fails as a Tor failure; it never falls back to a direct call.
-  `lightwallet-client` is unchanged (its interface already takes a service mode for each call).
+  accepted. If Tor cannot be used, the call fails as a Tor failure; it never falls back to a direct call. After
+  Fable's review of the first `.5` record (f540e6a9): a stream brings no more messages than its request can ask
+  for (a block range of n heights at most n blocks; subtree roots at most the request's limit and 65,536; UTXOs,
+  t-address and mempool transactions at most 100,000 per stream) or it fails (ZC-3203); a stream opened while its
+  caller is cancelled is freed (ZC-3204); a new UniqueTor connection is made without holding the client-wide
+  lock (ZC-3206); invalid requests are refused before a Tor connection is made (ZC-3209); the Orchard migration's
+  broadcast and tip calls with Tor asked for fail instead of going direct when its Tor client is missing
+  (ZC-3210). `lightwallet-client` changes only in the documentation of `CombinedWalletClient` (every service mode
+  is served).
   Not covered: the Sapling parameter download from download.z.cash (`SaplingParamTool`) is still direct (ZC-3167).
 - **Maven Central upload (ZC-3081)**: `publish_central.sh` uploads the sixteen `build_aar.sh` files unchanged (all
   of them, `.module` included, must equal `EXPECTED-SHA256SUMS` before anything is signed) plus the javadoc jars as
   extra files, through the Central Portal API, so the sums on Maven Central are the sums an app pins. Before, the
   Gradle plugin rebuilt the files with the javadoc jars on and the `.module` files recorded them.
-  `publish_central.sh --dry-run` builds and signs the same bundle with a throwaway key and uploads nothing.
+  `publish_central.sh --dry-run` builds and signs the same bundle with a throwaway key and uploads nothing. The
+  credentials are `ZCHAT_CENTRAL_USERNAME`, `ZCHAT_CENTRAL_PASSWORD`, `ZCHAT_CENTRAL_SIGNING_KEY` and
+  `ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD` (not `ORG_GRADLE_PROJECT_*`, which every Gradle run reads); the Gradle build
+  refuses its own Maven Central tasks; curl uses HTTPS only.
 
 ## Rebuild
 

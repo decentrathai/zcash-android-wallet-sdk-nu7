@@ -24,7 +24,8 @@ interface CombinedWalletClient : Disposable {
      *
      * @return a flow of UTXOs for the given addresses from the [startHeight].
      *
-     * @throws IllegalArgumentException when empty argument provided or when serviceMode is not [ServiceMode.Direct]
+     * @throws IllegalArgumentException when an empty argument is provided. Every [ServiceMode] is served: the
+     * ZChat build (ZC-3069) streams over Tor for the Tor modes.
      */
     suspend fun fetchUtxos(
         tAddresses: List<String>,
@@ -38,7 +39,8 @@ interface CombinedWalletClient : Disposable {
      *
      * @return a flow of compact blocks for the given range
      *
-     * @throws IllegalArgumentException when empty argument provided or when serviceMode is not [ServiceMode.Direct]
+     * @throws IllegalArgumentException when an empty argument is provided. Every [ServiceMode] is served: the
+     * ZChat build (ZC-3069) streams over Tor for the Tor modes.
      */
     suspend fun getBlockRange(
         heightRange: ClosedRange<BlockHeightUnsafe>,
@@ -52,7 +54,8 @@ interface CombinedWalletClient : Disposable {
      *
      * @return a flow of transactions that correspond to the given address for the given range.
      *
-     * @throws IllegalArgumentException when empty argument provided or when serviceMode is not [ServiceMode.Direct]
+     * @throws IllegalArgumentException when an empty argument is provided. Every [ServiceMode] is served: the
+     * ZChat build (ZC-3069) streams over Tor for the Tor modes.
      */
     suspend fun getTAddressTransactions(
         tAddress: String,
@@ -69,7 +72,8 @@ interface CombinedWalletClient : Disposable {
      * @param shieldedProtocol Shielded protocol to return subtree roots for. See `ShieldedProtocolEnum` enum class.
      * @param maxEntries Maximum number of entries to return, or 0 for all entries
      *
-     * @throws IllegalArgumentException when empty argument provided or when serviceMode is not [ServiceMode.Direct]
+     * @throws IllegalArgumentException when an empty argument is provided. Every [ServiceMode] is served: the
+     * ZChat build (ZC-3069) streams over Tor for the Tor modes.
      */
     suspend fun getSubtreeRoots(
         startIndex: UInt,
@@ -79,7 +83,8 @@ interface CombinedWalletClient : Disposable {
     ): Flow<Response<SubtreeRootUnsafe>>
 
     /**
-     * @return a flow of transactions in the mempool.
+     * @return a flow of transactions in the mempool. Over Tor (ZC-3069) it keeps trying while no Tor connection can
+     * be made.
      */
     suspend fun observeMempool(serviceMode: ServiceMode): Flow<Response<RawTransactionUnsafe>>
 

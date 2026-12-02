@@ -64,9 +64,10 @@ internal class FastestServerFetcher(
 
             emit(FastestServersResult.Validating(serversByRpcMeanLatency.map { it.endpoint }.take(K)))
 
-            // ZC-3024: block ranges are fetched only directly (`CombinedWalletClient.getBlockRange` refuses any other
-            // service mode), and a direct call shows the user's IP address to the server. With Tor on, the servers
-            // are ranked by the latency of the calls above, which went through Tor, and no block range is fetched.
+            // ZC-3024: a direct block-range fetch shows the user's IP address to the server. With Tor on, the servers
+            // are ranked by the latency of the calls above, which went through Tor, and no block range is fetched
+            // (since ZC-3069 block ranges can also go through Tor, but timing one over Tor says little about the
+            // server).
             if (sdkFlags.isTorEnabled) {
                 val byTorLatency = serversByRpcMeanLatency.take(K)
                 serversByRpcMeanLatency.forEach { it.dispose() }
