@@ -27,7 +27,11 @@ VERSION = "3.0.0-nu7-zchat.9"
 GROUP_PATH = "io/github/decentrathai"
 ARTIFACTS = ("lightwallet-client", "zcash-android-backend", "zcash-android-sdk", "zcash-android-sdk-incubator")
 PINNED_SUFFIXES = (".aar", ".pom", ".module", "-sources.jar")
-CRED_VARS = ("ORG_GRADLE_PROJECT_mavenCentralUsername", "ORG_GRADLE_PROJECT_mavenCentralPassword",
+# Fable nit (f540e6a9): the credentials are no longer ORG_GRADLE_PROJECT_* variables, which every Gradle run on the
+# machine would read; the old names are listed too, so a test run never carries them either.
+CRED_VARS = ("ZCHAT_CENTRAL_USERNAME", "ZCHAT_CENTRAL_PASSWORD", "ZCHAT_CENTRAL_SIGNING_KEY",
+             "ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD",
+             "ORG_GRADLE_PROJECT_mavenCentralUsername", "ORG_GRADLE_PROJECT_mavenCentralPassword",
              "ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY", "ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD")
 FAKE_PORTAL_VALUE = "not-a-real-portal-value"
 
@@ -48,8 +52,7 @@ FAKE_BUILD_AAR = r"""#!/usr/bin/env bash
 # fake build_aar.sh <version> <repo> <so-dir> [tasks]: records its call and which credential variables it saw.
 set -eu
 echo "build_aar $* GRADLE_ARGS=${GRADLE_ARGS:-}" >>"$CALLS"
-for v in ORG_GRADLE_PROJECT_mavenCentralUsername ORG_GRADLE_PROJECT_mavenCentralPassword \
-         ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD; do
+for v in ZCHAT_CENTRAL_USERNAME ZCHAT_CENTRAL_PASSWORD ZCHAT_CENTRAL_SIGNING_KEY ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD; do
   [ -z "${!v:-}" ] || echo "build_aar saw $v" >>"$CALLS"
 done
 javadoc=no; case "${GRADLE_ARGS:-}" in *ZCASH_PUBLISH_JAVADOC_JAR=true*) javadoc=yes ;; esac
@@ -182,25 +185,27 @@ class PublishCentralTest(unittest.TestCase):
         self.assertNotIn("build_aar", self.box.calls_text())
 
     def test_a_real_run_needs_the_version_tag(self):
-        r = self.box.run(ORG_GRADLE_PROJECT_mavenCentralUsername="user",
-                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PORTAL_VALUE,
-                         ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY="a2V5")
+        r = self.box.run(ZCHAT_CENTRAL_USERNAME="user",
+                         ZCHAT_CENTRAL_PASSWORD=FAKE_PORTAL_VALUE,
+                         ZCHAT_CENTRAL_SIGNING_KEY="a2V5")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn(f"tag v{VERSION}", r.stderr)
 
     def test_a_real_run_uploads_one_unreleased_deployment_and_keeps_secrets_off_command_lines(self):
         git(self.box.sdk, "tag", f"v{VERSION}")
         key = self.box.signing_key()
-        r = self.box.run(ORG_GRADLE_PROJECT_mavenCentralUsername="user",
-                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PORTAL_VALUE,
-                         ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY=key,
-                         ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY_PASSWORD="",
-                         CENTRAL_PORTAL_URL="https://portal.invalid")
+        r = self.box.run(ZCHAT_CENTRAL_USERNAME="user",
+                         ZCHAT_CENTRAL_PASSWORD=FAKE_PORTAL_VALUE,
+                         ZCHAT_CENTRAL_SIGNING_KEY=key,
+                         ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD="",
+                         CENTRAL_PORTAL_URL="https://portal.invalid",
+                         NU7_PUBLISH_CENTRAL_TEST="1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         calls = self.box.calls_text()
         curl = [line for line in calls.splitlines() if line.startswith("curl")]
         self.assertEqual(len(curl), 1, calls)
         self.assertIn("publishingType=USER_MANAGED", curl[0])
+        self.assertIn("[--proto] [=https]", curl[0])
         self.assertIn("https://portal.invalid/api/v1/publisher/upload", curl[0])
         self.assertIn(f"bundle=@", curl[0])
         token = base64.b64encode(f"user:{FAKE_PORTAL_VALUE}".encode()).decode()
@@ -215,6 +220,22 @@ class PublishCentralTest(unittest.TestCase):
             m = f"{GROUP_PATH}/{a}/{VERSION}/{a}-{VERSION}.module"
             self.assertEqual(files[m], content(a, ".module"))
         self.assertIn("deployment=0f1e2d3c", (self.box.out() / f"BUILD-INFO-central-{VERSION}.txt").read_text())
+
+    def test_another_portal_is_refused_outside_the_tests(self):
+        git(self.box.sdk, "tag", f"v{VERSION}")
+        r = self.box.run(ZCHAT_CENTRAL_USERNAME="user", ZCHAT_CENTRAL_PASSWORD=FAKE_PORTAL_VALUE,
+                         ZCHAT_CENTRAL_SIGNING_KEY="a2V5", CENTRAL_PORTAL_URL="https://portal.invalid")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("CENTRAL_PORTAL_URL", r.stderr)
+        self.assertNotIn("curl", self.box.calls_text())
+
+    def test_the_old_gradle_credential_names_are_not_read(self):
+        git(self.box.sdk, "tag", f"v{VERSION}")
+        r = self.box.run(ORG_GRADLE_PROJECT_mavenCentralUsername="user",
+                         ORG_GRADLE_PROJECT_mavenCentralPassword=FAKE_PORTAL_VALUE,
+                         ORG_GRADLE_PROJECT_ZCASH_ASCII_GPG_KEY="a2V5")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ZCHAT_CENTRAL_USERNAME is not set", r.stderr)
 
 
 if __name__ == "__main__":
