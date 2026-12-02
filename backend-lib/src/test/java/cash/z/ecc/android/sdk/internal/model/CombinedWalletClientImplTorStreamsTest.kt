@@ -96,7 +96,7 @@ class CombinedWalletClientImplTorStreamsTest {
             val client =
                 CombinedWalletClientImpl.newForTest(endpoint, directClient) {
                     made.incrementAndGet()
-                    throw IllegalStateException("no Tor in this test")
+                    error("no Tor in this test")
                 }
             val empty = BlockHeightUnsafe(TIP)..BlockHeightUnsafe(TIP - 1)
             assertFailsWith<IllegalArgumentException> {
@@ -106,7 +106,7 @@ class CombinedWalletClientImplTorStreamsTest {
                 client.getBlockRange(empty, ServiceMode.DefaultTor)
             }
             assertFailsWith<IllegalArgumentException> {
-                client.getTAddressTransactions(" ", BlockHeightUnsafe(TIP)..BlockHeightUnsafe(TIP), ServiceMode.UniqueTor)
+                client.getTAddressTransactions(" ", RANGE, ServiceMode.UniqueTor)
             }
             assertEquals(0, made.get())
             assertEquals(emptyList(), directCalls)
@@ -119,12 +119,14 @@ class CombinedWalletClientImplTorStreamsTest {
             val client =
                 CombinedWalletClientImpl.newForTest(endpoint, directClient) {
                     made.incrementAndGet()
-                    throw IllegalStateException("Tor is not up yet")
+                    error("Tor is not up yet")
                 }
             var completed = false
             val job =
                 launch {
-                    client.observeMempool(ServiceMode.Group("mempool")).collect()
+                    // UniqueTor: a cached (Group) connection is looked up on Dispatchers.Default, outside this test's
+                    // virtual time; the retry loop is the same for every Tor mode.
+                    client.observeMempool(ServiceMode.UniqueTor).collect()
                     completed = true
                 }
             advanceTimeBy(MEMPOOL_WATCH_MS)
@@ -142,7 +144,7 @@ class CombinedWalletClientImplTorStreamsTest {
             val client =
                 CombinedWalletClientImpl.newForTest(endpoint, directClient) {
                     release.await()
-                    throw IllegalStateException("never connects")
+                    error("never connects")
                 }
             val stream = launch { client.getTAddressTransactions(T_ADDRESS, RANGE, ServiceMode.UniqueTor).collect() }
             runCurrent()

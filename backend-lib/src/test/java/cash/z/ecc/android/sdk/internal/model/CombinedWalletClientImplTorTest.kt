@@ -50,8 +50,9 @@ class CombinedWalletClientImplTorTest {
             "getBlockRange" to client.getBlockRange(range, serviceMode),
             "fetchUtxos" to client.fetchUtxos(listOf(T_ADDRESS), BlockHeightUnsafe(START), serviceMode),
             "getTAddressTransactions" to client.getTAddressTransactions(T_ADDRESS, range, serviceMode),
-            "getSubtreeRoots" to client.getSubtreeRoots(0u, ShieldedProtocolEnum.ORCHARD, 0u, serviceMode),
-            "observeMempool" to client.observeMempool(serviceMode)
+            "getSubtreeRoots" to client.getSubtreeRoots(0u, ShieldedProtocolEnum.ORCHARD, 0u, serviceMode)
+            // observeMempool is not here since ZC-3205: over Tor it keeps trying instead of ending with one failure
+            // (CombinedWalletClientImplTorStreamsTest checks that, and that it makes no direct call).
         )
     }
 
