@@ -30,14 +30,15 @@ import kotlin.time.Duration.Companion.seconds
 @Suppress("TooManyFunctions")
 class TorWalletClient private constructor(
     private var nativeHandle: Long?,
-    private val backend: Backend
+    private val backend: Backend,
+    private val native: TorStreamNative = Jni
 ) : PartialTorWalletClient {
     private val semaphore = Mutex()
 
     override suspend fun dispose() =
         withContext(Dispatchers.IO) {
             semaphore.withLock {
-                nativeHandle?.let { freeLightwalletdConnection(it) }
+                nativeHandle?.let { native.freeConnection(it) }
                 nativeHandle = null
             }
         }
@@ -243,7 +244,7 @@ class TorWalletClient private constructor(
                     semaphore.withLock {
                         withContext(Dispatchers.IO) {
                             val nativeHandle = checkNotNull(nativeHandle) { "TorWalletClient is disposed" }
-                            openStream(nativeHandle, method, request)
+                            native.openStream(nativeHandle, method, request)
                         }
                     }
                 } catch (e: CancellationException) {
@@ -256,7 +257,7 @@ class TorWalletClient private constructor(
                 while (true) {
                     val message =
                         try {
-                            withContext(Dispatchers.IO) { nextStreamMessage(handle) } ?: break
+                            withContext(Dispatchers.IO) { native.nextStreamMessage(handle) } ?: break
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -273,7 +274,7 @@ class TorWalletClient private constructor(
                     emit(Response.Success(decoded))
                 }
             } finally {
-                withContext(NonCancellable + Dispatchers.IO) { freeStream(handle) }
+                withContext(NonCancellable + Dispatchers.IO) { native.freeStream(handle) }
             }
         }
 
@@ -298,6 +299,28 @@ class TorWalletClient private constructor(
             withContext(Dispatchers.IO) {
                 TorWalletClient(nativeHandle, backend)
             }
+
+        /** A client on [native] instead of the JNI functions (JVM tests of the stream handling, ZC-3207). */
+        internal fun withNative(
+            nativeHandle: Long,
+            backend: Backend,
+            native: TorStreamNative
+        ): TorWalletClient = TorWalletClient(nativeHandle, backend, native)
+
+        /** The JNI functions of the native library. */
+        internal object Jni : TorStreamNative {
+            override fun openStream(
+                connection: Long,
+                method: Int,
+                request: ByteArray
+            ): Long = TorWalletClient.openStream(connection, method, request)
+
+            override fun nextStreamMessage(stream: Long): ByteArray? = TorWalletClient.nextStreamMessage(stream)
+
+            override fun freeStream(stream: Long) = TorWalletClient.freeStream(stream)
+
+            override fun freeConnection(connection: Long) = freeLightwalletdConnection(connection)
+        }
 
         @JvmStatic
         private external fun freeLightwalletdConnection(nativeHandle: Long)
@@ -426,4 +449,22 @@ class TorWalletClient private constructor(
             address: String,
         ): JniAddressCheckResult
     }
+}
+
+/**
+ * The native calls of a [TorWalletClient]'s streams and of its disposal: the JNI functions in production
+ * ([TorWalletClient.Companion.Jni]), a fake in JVM tests.
+ */
+internal interface TorStreamNative {
+    fun openStream(
+        connection: Long,
+        method: Int,
+        request: ByteArray
+    ): Long
+
+    fun nextStreamMessage(stream: Long): ByteArray?
+
+    fun freeStream(stream: Long)
+
+    fun freeConnection(connection: Long)
 }

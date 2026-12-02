@@ -31,6 +31,7 @@ class CombinedWalletClientImpl private constructor(
     private val lightWalletClient: LightWalletClient,
     private val isolatedTorClient: LazyTorClient?,
     private val endpoint: LightWalletEndpoint,
+    private val torWalletClientFactory: (suspend () -> TorWalletClient)? = null,
 ) : CombinedWalletClient {
     private val cache = mutableMapOf<ServiceMode, TorWalletClient>()
 
@@ -258,6 +259,15 @@ class CombinedWalletClientImpl private constructor(
 
     @Suppress("TooGenericExceptionCaught", "ThrowsCount")
     private suspend fun createTorWalletClient(): TorWalletClient {
+        torWalletClientFactory?.let { factory ->
+            return try {
+                factory()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw UninitializedTorClientException(e)
+            }
+        }
         val tor =
             try {
                 isolatedTorClient?.getOrCreate()
@@ -285,6 +295,21 @@ class CombinedWalletClientImpl private constructor(
             endpoint = endpoint,
             lightWalletClient = lightWalletClient,
             isolatedTorClient = isolatedTorClient
+        )
+
+        /**
+         * JVM tests (ZC-3207): Tor connections come from [torWalletClientFactory] instead of a Tor runtime; a
+         * failure of the factory is a Tor connection failure.
+         */
+        internal fun newForTest(
+            endpoint: LightWalletEndpoint,
+            lightWalletClient: LightWalletClient,
+            torWalletClientFactory: suspend () -> TorWalletClient
+        ) = CombinedWalletClientImpl(
+            endpoint = endpoint,
+            lightWalletClient = lightWalletClient,
+            isolatedTorClient = null,
+            torWalletClientFactory = torWalletClientFactory
         )
     }
 }
