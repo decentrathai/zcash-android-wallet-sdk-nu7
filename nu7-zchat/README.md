@@ -156,7 +156,7 @@ nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.5 /path/to/maven-repo nu7-zchat/out
   `SHA256SUMS-<version>` and `BUILD-INFO-<version>.txt` beside the artifacts. No javadoc jars: Dokka writes the
   sections of `deprecated.html` in an order that changes from run to run, so those jars and the `.module` files
   that record their hashes would differ between two builds of one commit.
-- Compare your outputs with `EXPECTED-SHA256SUMS` (it holds `.1` to `.5`; `.5` was built from a clean clone and
+- Compare your outputs with `EXPECTED-SHA256SUMS` (it holds `.1` to `.5`; `.5` (built from 1712a881) was built from a clean clone and
   checked against a second clean clone's build; `.4`'s libraries came out identical from two
   clean clones and its sixteen files identical on two PCs; `.3` was built twice from two clean
   clones under the `io.github.decentrathai` group, since the group is part of every `.pom` and `.module`). What was
