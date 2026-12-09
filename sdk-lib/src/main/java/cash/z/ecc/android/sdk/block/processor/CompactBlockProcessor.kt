@@ -7,6 +7,9 @@ import cash.z.ecc.android.sdk.BuildConfig
 import cash.z.ecc.android.sdk.annotation.OpenForTesting
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.Companion.RETRIES
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.Companion.SYNC_BATCH_SIZE
+import cash.z.ecc.android.sdk.block.processor.fetch.FetchFailureKind
+import cash.z.ecc.android.sdk.block.processor.fetch.FetchedTxStore
+import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchKey
 import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchScheduler
 import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchSources
 import cash.z.ecc.android.sdk.block.processor.model.BatchSyncProgress
@@ -486,14 +489,22 @@ class CompactBlockProcessor internal constructor(
     suspend fun enhanceTransaction(txId: TransactionId) {
         processingMutex.withLockLogged("processNewBlocks") {
             val reqId = UUID.randomUUID().toString().take(LOG_CORRELATION_ID_LENGTH)
-            enhanceTransaction(
-                reqId = reqId,
-                typeName = "enhancement",
-                transactionRequest = TransactionDataRequest.Enhancement(txId.value.byteArray),
-                backend = backend,
-                downloader = downloader,
-                sdkFlags = sdkFlags
-            )
+            val request = TransactionDataRequest.Enhancement(txId.value.byteArray)
+            val key = request.fetchKey()
+            // ZC-3645: one attempt now, on the server the scheduler would use next. A failure is recorded like a
+            // cycle's failure; the request itself stays in the wallet database (the sweep restores it).
+            val failure =
+                fetchAndStore(
+                    reqId = reqId,
+                    typeName = "enhancement",
+                    request = request,
+                    serverIndex = txFetchScheduler.serverIndex(key)
+                )
+            if (failure == null) {
+                txFetchScheduler.recordSuccess(key)
+            } else {
+                txFetchScheduler.recordFailure(key, failure, txFetchSources.serverCount)
+            }
         }
     }
 
@@ -2205,6 +2216,16 @@ class CompactBlockProcessor internal constructor(
         flow {
             Twig.debug { "Enhancing transaction details for blocks $range" }
 
+            // ZC-3645: the sweep first, so that every mined transaction of the wallet without raw data has an
+            // Enhancement request. A failed sweep is logged and the cycle goes on; the next cycle sweeps again.
+            val swept =
+                runCatching { backend.queueUnreadTransactions() }
+                    .onFailure { Twig.error { "BlockEnhancer sweep failed error_type=${it::class.simpleName}" } }
+                    .getOrDefault(emptyList())
+            if (swept.isNotEmpty()) {
+                Twig.info { "BlockEnhancer sweep queued=${swept.size}" }
+            }
+
             val newTxDataRequests =
                 runCatching {
                     transactionDataRequests(backend)
@@ -2220,6 +2241,15 @@ class CompactBlockProcessor internal constructor(
                     return@flow
                 }
 
+            txFetchScheduler.beginCycle(
+                requested =
+                    newTxDataRequests
+                        .filterIsInstance<TransactionDataRequest.EnhancementRequired>()
+                        .map { it.fetchKey() }
+                        .toSet(),
+                swept = swept.map { TxFetchKey(it.byteArray.toHexString(), isStatus = false) }.toSet()
+            )
+
             if (newTxDataRequests.isEmpty()) {
                 Twig.debug { "No new transactions found in $range" }
             } else {
@@ -2233,21 +2263,28 @@ class CompactBlockProcessor internal constructor(
                     emit(SyncingResult.UpdateBirthday)
                 }
 
+                var deferred = 0
+                val failures = mutableMapOf<FetchFailureKind, Int>()
                 newTxDataRequests.forEachIndexed { index, request ->
                     val reqId = "$cycleId.$index"
                     val typeName = request.typeName
 
                     when (request) {
                         is TransactionDataRequest.EnhancementRequired -> {
-                            val trxEnhanceResult =
-                                enhanceTransaction(reqId, typeName, request, backend, downloader, sdkFlags)
-                            if (trxEnhanceResult is SyncingResult.EnhanceFailed) {
-                                val errorType = trxEnhanceResult.exception::class.simpleName
-                                Twig.error {
-                                    "BlockEnhancer [$reqId] type=$typeName failed error_type=$errorType"
-                                }
-                                emit(trxEnhanceResult)
-                                // We intentionally do not terminate the batch enhancing here, just reporting it
+                            // ZC-3645 (ZC-3655): the scheduler owns every failure of a transaction fetch; none is
+                            // emitted as EnhanceFailed, so one transaction that keeps failing never fails a sync range.
+                            val key = request.fetchKey()
+                            if (!txFetchScheduler.tryStart(key)) {
+                                deferred++
+                                return@forEachIndexed
+                            }
+                            val failure =
+                                fetchAndStore(reqId, typeName, request, txFetchScheduler.serverIndex(key))
+                            if (failure == null) {
+                                txFetchScheduler.recordSuccess(key)
+                            } else {
+                                failures[failure] = (failures[failure] ?: 0) + 1
+                                txFetchScheduler.recordFailure(key, failure, txFetchSources.serverCount)
                             }
                         }
 
@@ -2269,7 +2306,11 @@ class CompactBlockProcessor internal constructor(
                     }
                 }
 
-                Twig.info { "BlockEnhancer cycle complete [$cycleId]" }
+                Twig.info {
+                    "BlockEnhancer cycle complete [$cycleId] deferred=$deferred" +
+                        " failed=${failures.entries.joinToString(",") { "${it.key}:${it.value}" }}" +
+                        " waiting=${txFetchScheduler.pendingCount()} servers=${txFetchSources.serverCount}"
+                }
             }
 
             emit(SyncingResult.EnhanceSuccess)
@@ -2384,140 +2425,125 @@ class CompactBlockProcessor internal constructor(
         return resultFlow!!
     }
 
-    @Suppress("LongMethod")
-    private suspend fun enhanceTransaction(
+    /**
+     * ZC-3645: one attempt for one transaction-data request: fetch the transaction from server [serverIndex] of
+     * [txFetchSources] and store it, checked against the requested txid.
+     *
+     * Every fetch goes through Tor when Tor is on, on a new connection that is closed after the call
+     * ([ServiceMode.UniqueTor]); a status request is asked only of the wallet's own server.
+     *
+     * @return null when the request is done, or why it failed. It never throws for a failure of the fetch or the
+     * store; the caller records the failure in [txFetchScheduler].
+     */
+    @Suppress("LongMethod", "ReturnCount", "TooGenericExceptionCaught", "CyclomaticComplexMethod")
+    private suspend fun fetchAndStore(
         reqId: String,
         typeName: String,
-        transactionRequest: TransactionDataRequest.EnhancementRequired,
-        backend: TypesafeBackend,
-        downloader: CompactBlockDownloader,
-        sdkFlags: SdkFlags
-    ): SyncingResult {
-        Twig.info { "BlockEnhancer [$reqId] type=$typeName start" }
-
-        val traceScope = TraceScope("CompactBlockProcessor.enhanceTransaction")
-        val result =
-            try {
-                // Fetching transaction is done with retries to eliminate a bad network condition
-                val rawTransactionUnsafe =
-                    fetchTransaction(
-                        transactionRequest = transactionRequest,
-                        downloader = downloader,
-                        sdkFlags = sdkFlags
+        request: TransactionDataRequest.EnhancementRequired,
+        serverIndex: Int
+    ): FetchFailureKind? {
+        val index = if (request is TransactionDataRequest.GetStatus) 0 else serverIndex
+        Twig.info { "BlockEnhancer [$reqId] type=$typeName start server=$index" }
+        val traceScope = TraceScope("CompactBlockProcessor.fetchAndStore")
+        try {
+            val response =
+                try {
+                    txFetchSources.fetchTransaction(
+                        index = index,
+                        txId = request.txid,
+                        serviceMode = sdkFlags ifTor ServiceMode.UniqueTor,
+                        primary = downloader
                     )
-
-                val hasTx = rawTransactionUnsafe != null
-                val hasMined = rawTransactionUnsafe is RawTransactionUnsafe.MainChain
-                Twig.info {
-                    "BlockEnhancer [$reqId] fetch returned has_tx=$hasTx has_mined_height=$hasMined"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Twig.warn { "BlockEnhancer [$reqId] fetch failed error_type=${e::class.simpleName}" }
+                    return FetchFailureKind.Download
                 }
 
-                // We need to distinct between the two possible states of [transactionRequest]
-                when (transactionRequest) {
-                    is TransactionDataRequest.GetStatus -> {
-                        val status =
-                            rawTransactionUnsafe?.toTransactionStatus()
-                                ?: TransactionStatus.TxidNotRecognized
-                        setTransactionStatus(
-                            transactionRawId = transactionRequest.txid,
-                            status = status,
-                            backend = backend
-                        )
-                        val statusName = status::class.simpleName
-                        Twig.info {
-                            "BlockEnhancer [$reqId] setTransactionStatus called (status=$statusName)"
-                        }
-                    }
-
-                    is TransactionDataRequest.Enhancement -> {
-                        if (rawTransactionUnsafe == null) {
-                            setTransactionStatus(
-                                transactionRawId = transactionRequest.txid,
-                                status = TransactionStatus.TxidNotRecognized,
-                                backend = backend
-                            )
-                            Twig.info {
-                                "BlockEnhancer [$reqId] setTransactionStatus called (txidNotRecognized)"
-                            }
+            val rawTransaction: RawTransactionUnsafe? =
+                when (response) {
+                    is Response.Success -> response.result
+                    is Response.Failure ->
+                        if (response.isNotFound()) {
+                            null
                         } else {
-                            decryptSemaphore.withLock {
-                                decryptTransaction(
-                                    rawTransaction = RawTransaction.new(rawTransactionUnsafe = rawTransactionUnsafe),
-                                )
+                            Twig.warn {
+                                "BlockEnhancer [$reqId] fetch failed error_type=${response::class.simpleName}"
                             }
-                            Twig.info {
-                                "BlockEnhancer [$reqId] decryptAndStoreTransaction called has_mined_height=$hasMined"
+                            return FetchFailureKind.Download
+                        }
+                }
+            Twig.info {
+                "BlockEnhancer [$reqId] fetch returned has_tx=${rawTransaction != null}" +
+                    " has_mined_height=${rawTransaction is RawTransactionUnsafe.MainChain}"
+            }
+
+            return when (request) {
+                is TransactionDataRequest.GetStatus -> {
+                    val status = rawTransaction?.toTransactionStatus() ?: TransactionStatus.TxidNotRecognized
+                    try {
+                        backend.setTransactionStatus(request.txid, status)
+                        null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Twig.warn { "BlockEnhancer [$reqId] set status failed error_type=${e::class.simpleName}" }
+                        FetchFailureKind.Store
+                    }
+                }
+
+                is TransactionDataRequest.Enhancement -> {
+                    if (rawTransaction == null) {
+                        // Upstream behaviour: an unmined row needs this for its expiry. For a mined row it deletes
+                        // the Enhancement request; the next sweep restores it, so the row is asked again (ZC-3645).
+                        try {
+                            backend.setTransactionStatus(request.txid, TransactionStatus.TxidNotRecognized)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Twig.warn { "BlockEnhancer [$reqId] set status failed error_type=${e::class.simpleName}" }
+                            return FetchFailureKind.Store
+                        }
+                        FetchFailureKind.NotFound
+                    } else {
+                        val minedHeight =
+                            try {
+                                RawTransaction.new(rawTransactionUnsafe = rawTransaction).height
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Twig.warn { "BlockEnhancer [$reqId] bad height error_type=${e::class.simpleName}" }
+                                return FetchFailureKind.Download
                             }
+                        val stored =
+                            try {
+                                decryptSemaphore.withLock {
+                                    backend.decryptAndStoreRequestedTransaction(
+                                        tx = rawTransaction.data,
+                                        expectedTxid = request.txid,
+                                        minedHeight = minedHeight
+                                    )
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Twig.warn { "BlockEnhancer [$reqId] store failed error_type=${e::class.simpleName}" }
+                                return FetchFailureKind.Store
+                            }
+                        Twig.info { "BlockEnhancer [$reqId] store outcome=$stored" }
+                        when (stored) {
+                            FetchedTxStore.Stored -> null
+                            FetchedTxStore.TxidMismatch -> FetchFailureKind.TxidMismatch
+                            FetchedTxStore.TxParse -> FetchFailureKind.TxParse
+                            FetchedTxStore.NotStored -> FetchFailureKind.NotStored
                         }
                     }
                 }
-
-                SyncingResult.EnhanceSuccess
-            } catch (exception: CompactBlockProcessorException.EnhanceTransactionError) {
-                SyncingResult.EnhanceFailed(null, exception)
             }
-        traceScope.end()
-        return result
-    }
-
-    /**
-     * Fetch the transaction complete data by [TransactionDataRequest.EnhancementRequired.txid] from Light Wallet
-     * server. This function handles [Response.Failure.Server.NotFound] by returning null.
-     *
-     * @return [RawTransactionUnsafe] if the transaction has been found, null otherwise.
-     *
-     * @throws CompactBlockProcessorException.EnhanceTransactionError in case of any other error
-     */
-    @Throws(EnhanceTxDownloadError::class)
-    private suspend fun fetchTransaction(
-        transactionRequest: TransactionDataRequest.EnhancementRequired,
-        downloader: CompactBlockDownloader,
-        sdkFlags: SdkFlags
-    ): RawTransactionUnsafe? {
-        var transactionResult: RawTransactionUnsafe? = null
-        val traceScope = TraceScope("CompactBlockProcessor.fetchTransaction")
-
-        retryUpToAndThrow(TRANSACTION_FETCH_RETRIES) { failedAttempts ->
-            if (failedAttempts == 0) {
-                Twig.debug { "Starting to fetch transaction: txid: ${transactionRequest.txIdString()}" }
-            } else {
-                Twig.warn {
-                    "Retrying to fetch transaction: txid: ${transactionRequest.txIdString()}" +
-                        " after $failedAttempts failure(s)..."
-                }
-            }
-
-            transactionResult =
-                when (
-                    val response =
-                        downloader.fetchTransaction(
-                            transactionRequest.txid,
-                            sdkFlags ifTor ServiceMode.Group("fetch-${transactionRequest.txIdString()}")
-                        )
-                ) {
-                    is Response.Success -> {
-                        response.result
-                    }
-
-                    is Response.Failure -> {
-                        val description = response.description.orEmpty()
-                        when {
-                            response is Response.Failure.Server.NotFound ||
-                                description.contains(NOT_FOUND_MESSAGE_WORKAROUND, true) ||
-                                description.contains(NOT_FOUND_MESSAGE_WORKAROUND_2, true) ||
-                                description.contains(NOT_FOUND_MESSAGE_WORKAROUND_3, true) -> {
-                                null
-                            }
-
-                            else -> {
-                                throw EnhanceTxDownloadError(response.toThrowable())
-                            }
-                        }
-                    }
-                }
+        } finally {
+            traceScope.end()
         }
-        traceScope.end()
-        return transactionResult
     }
 
     @Throws(EnhanceTxDecryptError::class)
@@ -3098,6 +3124,20 @@ private sealed interface PoolFetchOutcome {
         val failure: GetSubtreeRootsResult
     ) : PoolFetchOutcome
 }
+
+/** ZC-3645: a "not found" reply of a lightwalletd server, by type or by one of the messages servers use. */
+private fun Response.Failure<*>.isNotFound(): Boolean {
+    val text = description.orEmpty()
+    return this is Response.Failure.Server.NotFound ||
+        text.contains(NOT_FOUND_MESSAGE_WORKAROUND, true) ||
+        text.contains(NOT_FOUND_MESSAGE_WORKAROUND_2, true) ||
+        text.contains(NOT_FOUND_MESSAGE_WORKAROUND_3, true)
+}
+
+private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
+
+private fun TransactionDataRequest.EnhancementRequired.fetchKey(): TxFetchKey =
+    TxFetchKey(txid.toHexString(), isStatus = this is TransactionDataRequest.GetStatus)
 
 private const val NOT_FOUND_MESSAGE_WORKAROUND = "Transaction not found"
 private const val NOT_FOUND_MESSAGE_WORKAROUND_2 =

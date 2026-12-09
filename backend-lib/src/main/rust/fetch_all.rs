@@ -52,11 +52,17 @@ pub(crate) fn parse_fetched_transaction<P: Parameters>(
 }
 
 /// Stores a transaction fetched for the request of `expected_txid`.
+///
+/// Bytes that do not parse ([`StoreOutcome::TxParse`]) and a transaction with another txid
+/// ([`StoreOutcome::TxidMismatch`], a wrong or lying server) store nothing. After the store, the
+/// row of `expected_txid` must have `raw`; if it has not (the early return of `store_decrypted_tx`
+/// for a transaction with no wallet involvement), the outcome is [`StoreOutcome::NotStored`], so
+/// the caller backs off instead of fetching it again every cycle (Fable critique, change 4).
 pub(crate) fn decrypt_and_store_requested<P, DbT>(
     params: &P,
     db: &mut DbT,
     tx_bytes: &[u8],
-    _expected_txid: TxId,
+    expected_txid: TxId,
     mined_height: Option<BlockHeight>,
 ) -> anyhow::Result<StoreOutcome>
 where
@@ -64,18 +70,71 @@ where
     DbT: WalletWrite,
     <DbT as WalletRead>::Error: std::fmt::Display,
 {
-    let tx = parse_fetched_transaction(params, tx_bytes, mined_height)?;
+    let tx = match parse_fetched_transaction(params, tx_bytes, mined_height) {
+        Ok(tx) => tx,
+        Err(_) => return Ok(StoreOutcome::TxParse),
+    };
+    if tx.txid() != expected_txid {
+        return Ok(StoreOutcome::TxidMismatch);
+    }
     decrypt_and_store_transaction(params, db, &tx, mined_height)
         .map_err(|e| anyhow!("Error while decrypting transaction: {}", e))?;
-    Ok(StoreOutcome::Stored)
+    match db.get_transaction(expected_txid) {
+        Ok(Some(_)) => Ok(StoreOutcome::Stored),
+        Ok(None) => Ok(StoreOutcome::NotStored),
+        Err(e) => Err(anyhow!("Error while reading the stored transaction: {}", e)),
+    }
 }
+
+/// `TxQueryType::Enhancement.code()` of `zcash_client_sqlite` 0.23.0 (`wallet.rs`; the doc comment
+/// of `TABLE_TX_RETRIEVAL_QUEUE` says 0, the code says 1). Test C5 pins it: the crate's own
+/// `transaction_data_requests()` must read a swept row back as an Enhancement request.
+const ENHANCEMENT_QUERY_TYPE: i64 = 1;
 
 /// Queues an Enhancement request for every mined row of `transactions` that has no `raw` and no
 /// Enhancement request; returns the txids it queued.
+///
+/// Only wallet-relevant transactions get a row in `transactions` (scan hits, spends of the
+/// wallet's notes, its UTXOs), so this keeps the invariant "every own mined row has `raw` or a
+/// queued Enhancement" whatever created the row: a spend found from the nullifier map or by
+/// outpoint (no request queued upstream), a request deleted by a "not found" or a `Mined` status
+/// update, or a database written by `.5` before this fix. Unmined rows keep upstream's expiry
+/// handling. One IMMEDIATE transaction, so the rows reported are exactly the rows inserted.
 pub(crate) fn queue_unread_mined_transactions(
-    _conn: &mut rusqlite::Connection,
+    conn: &mut rusqlite::Connection,
 ) -> rusqlite::Result<Vec<TxId>> {
-    Ok(Vec::new())
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let candidates: Vec<Vec<u8>> = {
+        let mut stmt = tx.prepare(
+            "SELECT t.txid FROM transactions t
+             WHERE t.raw IS NULL AND t.mined_height IS NOT NULL
+             AND NOT EXISTS (
+                SELECT 1 FROM tx_retrieval_queue q
+                WHERE q.txid = t.txid AND q.query_type = :enhancement
+             )
+             ORDER BY t.id_tx",
+        )?;
+        stmt.query_map(
+            rusqlite::named_params! { ":enhancement": ENHANCEMENT_QUERY_TYPE },
+            |row| row.get::<_, Vec<u8>>(0),
+        )?
+        .collect::<Result<_, _>>()?
+    };
+    if !candidates.is_empty() {
+        tx.execute(
+            "INSERT INTO tx_retrieval_queue (txid, query_type, dependent_transaction_id)
+             SELECT t.txid, :enhancement, NULL FROM transactions t
+             WHERE t.raw IS NULL AND t.mined_height IS NOT NULL
+             ON CONFLICT (txid, query_type) DO NOTHING",
+            rusqlite::named_params! { ":enhancement": ENHANCEMENT_QUERY_TYPE },
+        )?;
+    }
+    tx.commit()?;
+    Ok(candidates
+        .into_iter()
+        .filter_map(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
+        .map(TxId::from_bytes)
+        .collect())
 }
 
 #[cfg(test)]

@@ -46,7 +46,8 @@ echo "unmapped \$HOME paths: $home_paths"
 # A JNI function that is missing from the library fails only when Kotlin first calls it (UnsatisfiedLinkError).
 jni=$("$TC/llvm-readelf" --dyn-syms -W "$SO" | awk '$4=="FUNC" && $8 ~ /^Java_/ {print $8}')
 echo "exported JNI functions: $(echo "$jni" | grep -c '^Java_')"
-for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustFeeRule_conventionalFee; do
+for fn in RustUnifiedEncoding_toRevision0 RustFeeRule_setLegacyFeeOverride RustFeeRule_conventionalFee \
+  RustBackend_queueUnreadTransactions RustBackend_decryptAndStoreRequestedTransaction; do
   echo "$jni" | grep -qx "Java_cash_z_ecc_android_sdk_internal_jni_$fn" ||
     { echo "FAIL: ${fn/_/.} is not exported"; fail=1; }
 done

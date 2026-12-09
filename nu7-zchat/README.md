@@ -1,12 +1,13 @@
 # NU7 build of the Zcash Android SDK 3.0.0 (ZChat)
 
-This branch (`publish/nu7-zchat-5`, built on `publish/nu7-zchat-4`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
+This branch (`publish/nu7-zchat-6`, built on `publish/nu7-zchat-5`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
 v3.0.0 (MIT) with its native library rebuilt against the NU7 releases of librustzcash and one small Kotlin change
 that goes with it. It is built and used by ZChat. It is **not** an Electric Coin Co. or ZODL release; if the official
 SDK ships NU7 support in time, ZChat moves to it.
 
-Version `3.0.0-nu7-zchat.5` is built from this branch (`.4` from `publish/nu7-zchat-4`, `.3` from
-`publish/nu7-zchat-3`; what `.4` and `.5` add is listed under "Changes in .4" and "Changes in .5" below): `zcash-android-backend`, `zcash-android-sdk`,
+Version `3.0.0-nu7-zchat.6` is built from this branch (`.5` from `publish/nu7-zchat-5`, `.4` from `publish/nu7-zchat-4`,
+`.3` from `publish/nu7-zchat-3`; what `.4`, `.5` and `.6` add is listed under "Changes in .4", "Changes in .5" and
+"Changes in .6" below): `zcash-android-backend`, `zcash-android-sdk`,
 `zcash-android-sdk-incubator` and `lightwallet-client`, each as `.aar`, `.pom`, `.module` and `-sources.jar`. An app
 changes the SDK version and adds the repository that holds these files; no app code changes. (Version `.1` was the
 official 3.0.0 AARs with only the native libraries replaced; `package_aar.py` built it and stays here for that.
@@ -123,6 +124,47 @@ by accident.
   `ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD` (not `ORG_GRADLE_PROJECT_*`, which every Gradle run reads); the Gradle build
   refuses its own Maven Central tasks; curl uses HTTPS only.
 
+## Changes in .6
+
+- **Every transaction of the wallet's own is fetched and read in full (ZC-3645, W-358)**. After a restore, a spend
+  with no change and no in-wallet recipient (a Send All) is found from the nullifier map when the note it spends is
+  scanned; `zcash_client_sqlite` 0.23.0 creates its row without queueing a fetch, so the row stayed without its raw
+  transaction for good and an app could not read its memo. Four more paths left a mined own row unread: the
+  transparent twin (spend found by outpoint, ZC-3650), a "not found" reply (also through the public
+  `Synchronizer.enhanceTransaction`) deleting the request (ZC-3651), a `Mined` status deleting it, and
+  `put_transparent_output` (ZC-3656). Instead of patching `zcash_client_sqlite`, `backend-lib` keeps one invariant:
+  every mined row of `transactions` has `raw` or an Enhancement request. A sweep (`fetch_all.rs`,
+  `queue_unread_mined_transactions`, JNI `RustBackend.queueUnreadTransactions`) runs before every
+  `transactionDataRequests()`: one IMMEDIATE transaction inserting an Enhancement request (query type 1) for each
+  mined row without `raw` and without one. It also heals databases a `.5` build left behind. No schema change, no
+  migration; a `.6` database stays readable by `.5`.
+- **A fetched transaction is checked and its store reported by kind** (ZC-3652): JNI
+  `RustBackend.decryptAndStoreRequestedTransaction` takes the requested txid and returns `Stored`, `TxidMismatch`
+  (nothing stored), `TxParse` (nothing stored) or `NotStored` (the store returned but the row still has no `raw`);
+  a database or store error is thrown (`Store`). `verify_so.sh` requires both new exports.
+- **A failing fetch never fails a sync range (ZC-3655)**. Before, one failed fetch or store was emitted as
+  `EnhanceFailed`, which ended the range; five in a row stopped the processor. Now an internal scheduler
+  (`TxFetchScheduler`) owns every fetch failure: full-jitter backoff per request (uniform in
+  `[0, min(30 min, 30 s * 2^(n-1))]`), never given up, at most two waiting requests attempted per cycle (the
+  longest-due first), a random first delay of up to 2 min for a row the sweep queued and the scheduler has not seen
+  (after a restart), entries dropped when their request leaves the list. A failure of the wallet's own reply (not
+  found, download or Tor failure, another txid, bytes that do not parse) moves the next attempt to the next server;
+  a store error stays on the same server. Logs carry counts and kinds only, never a txid.
+- **Other servers, Tor only (Fable critique, change 6)**: `Synchronizer.new` takes `fetchFallbackEndpoints`, the
+  app's bundled server list (default empty). A transaction fetch falls back to the other bundled servers only with
+  Tor on and only when the synchronizer's own server is one of them; with Tor off, or with a server the user chose
+  that the app does not bundle, a txid is never sent to a host the user did not pick. An entry without TLS or named
+  by an IP address is refused (`IllegalArgumentException`). Each fallback client is created on first use and
+  disposed on `close()`.
+- **Tor connections per fetch**: with Tor on, each transaction fetch (wallet server and fallback) uses a new Tor
+  connection that is closed after the call (`ServiceMode.UniqueTor`); before, a `Group("fetch-<txid>")` connection
+  stayed open per txid until an error.
+- Unchanged: the public API except the new optional parameter; the wire, stored formats and every 3.0.0 JNI
+  function.
+- Not covered: Ironwood has no pool tester in the test crates, so C1/C6/C7 run for Sapling and Orchard only (the
+  sweep and the store are pool-independent); a mined transaction that no server serves keeps its request and is
+  asked again for good (ZC-3654).
+
 ## Rebuild
 
 Needs Linux x86_64, rustup, JDK 17, the Android SDK with NDK 27.0.12077973 (`ANDROID_HOME`), Python 3 and network
@@ -138,7 +180,7 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   nu7-zchat/build_so.sh "$abi"
   nu7-zchat/verify_so.sh "nu7-zchat/out/$abi/libzcashwalletsdk.so"
 done
-nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.5 /path/to/maven-repo nu7-zchat/out
+nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.6 /path/to/maven-repo nu7-zchat/out
 ```
 
 - `build_so.sh` mirrors the Gradle `cargo {}` block of `backend-lib/build.gradle.kts` (release profile, API 27,
