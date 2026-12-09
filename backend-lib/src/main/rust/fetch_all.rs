@@ -78,3 +78,468 @@ pub(crate) fn queue_unread_mined_transactions(
     Ok(Vec::new())
 }
 
+#[cfg(test)]
+mod tests {
+    //! ZC-3645 regression tests (DESIGN_v1 §5 as changed by the Fable critique: the sweep replaces
+    //! the crate patch, so C3/C4 become "deleted by a status update, then restored by the sweep").
+
+    use std::str::FromStr;
+
+    use secrecy::SecretVec;
+    use zcash_client_backend::data_api::{
+        Account as _, AccountBirthday, TransactionDataRequest, TransactionStatus, WalletRead,
+        WalletWrite,
+        testing::{
+            TestBuilder, pool::ShieldedPoolTester, single_output_change_strategy,
+            orchard::OrchardPoolTester, sapling::SaplingPoolTester,
+        },
+        wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
+    };
+    use zcash_client_backend::fees::StandardFeeRule;
+    use zcash_client_backend::wallet::OvkPolicy;
+    use zcash_client_backend::zip321::{Payment, TransactionRequest};
+    use zcash_client_sqlite::{
+        WalletDb,
+        testing::{BlockCache, db::TestDbFactory},
+        util::SystemClock,
+        wallet::init::init_wallet_db,
+    };
+    use zcash_primitives::{
+        block::BlockHash,
+        transaction::{Authorized, TransactionData, TxVersion},
+    };
+    use zcash_protocol::{
+        consensus::{BlockHeight, BranchId, Network, NetworkUpgrade, Parameters},
+        memo::{Memo, MemoBytes},
+        value::Zatoshis,
+    };
+
+    use super::*;
+    use crate::rng::OsRng;
+
+    const ENHANCEMENT_CODE: i64 = 1;
+    const C6_MEMO: &str = "ZC-3645 C6: a handshake memo recovered by OVK after a restore";
+
+    fn row_state(conn: &rusqlite::Connection, txid: &TxId) -> Option<(bool, Option<u32>)> {
+        conn.query_row(
+            "SELECT raw IS NOT NULL, mined_height FROM transactions WHERE txid = ?",
+            [txid.as_ref()],
+            |r| Ok((r.get::<_, bool>(0)?, r.get::<_, Option<u32>>(1)?)),
+        )
+        .ok()
+    }
+
+    fn has_enhancement_request<DbT: WalletRead>(db: &DbT, txid: &TxId) -> bool
+    where
+        DbT::Error: std::fmt::Debug,
+    {
+        db.transaction_data_requests()
+            .unwrap()
+            .iter()
+            .any(|r| matches!(r, TransactionDataRequest::Enhancement(t) if t == txid))
+    }
+
+    fn enhancement_rows(conn: &rusqlite::Connection, txid: &TxId) -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM tx_retrieval_queue WHERE txid = ? AND query_type = ?",
+            rusqlite::params![txid.as_ref(), ENHANCEMENT_CODE],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    /// The restore state of ZC-3645 for one pool: block A pays the wallet one note, block B spends
+    /// all of it to an outside address with no change (a Send All). The wallet is then restored from
+    /// its seed and scans B before A, as tip-first scanning does. B's row is created from the
+    /// nullifier map when A is scanned; it is mined and has no `raw`.
+    struct RestoredSendAll {
+        st: zcash_client_backend::data_api::testing::TestState<
+            BlockCache,
+            zcash_client_sqlite::testing::db::TestDb,
+            zcash_protocol::local_consensus::LocalNetwork,
+        >,
+        txid_b: TxId,
+        height_b: BlockHeight,
+        raw_b: Vec<u8>,
+    }
+
+    fn restored_send_all<T: ShieldedPoolTester>() -> RestoredSendAll {
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .build();
+
+        let seed = SecretVec::new(vec![0x45u8; 32]);
+        let birthday = AccountBirthday::from_sapling_activation(st.network(), BlockHash([0; 32]));
+        let (account, usk) = st
+            .wallet_mut()
+            .create_account("zc3645", &seed, &birthday, None)
+            .unwrap();
+        let dfvk = T::sk_to_fvk(T::usk_to_sk(&usk));
+
+        let value = Zatoshis::const_from_u64(100_000);
+        let (height_a, _, _) = st.generate_next_block(
+            &dfvk,
+            zcash_client_backend::data_api::testing::AddressType::DefaultExternal,
+            value,
+        );
+        st.scan_cached_blocks(height_a, 1);
+        assert_eq!(st.get_total_balance(account), value);
+
+        // Send All: 90,000 to an outside address and 10,000 fee (two logical actions at 5,000 on
+        // this test network), so the transaction has no change output.
+        let outside = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&[0xf5; 32])));
+        let memo = MemoBytes::from(Memo::from_str(C6_MEMO).unwrap());
+        let request = TransactionRequest::new(vec![
+            Payment::new(
+                outside.to_zcash_address(st.network()),
+                Some(Zatoshis::const_from_u64(90_000)),
+                Some(memo),
+                None,
+                None,
+                vec![],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let change_strategy =
+            single_output_change_strategy(StandardFeeRule::Zip317, None, T::SHIELDED_PROTOCOL);
+        let txid_b = st
+            .spend(
+                &GreedyInputSelector::new(),
+                &change_strategy,
+                &usk,
+                request,
+                OvkPolicy::Sender,
+                ConfirmationsPolicy::MIN,
+            )
+            .unwrap()[0];
+        assert_eq!(
+            st.get_total_balance(account),
+            Zatoshis::ZERO,
+            "the spend must leave no change"
+        );
+
+        let mut raw_b = vec![];
+        st.wallet()
+            .get_transaction(txid_b)
+            .unwrap()
+            .expect("the wallet stored the transaction it created")
+            .write(&mut raw_b)
+            .unwrap();
+        let (height_b, _) = st.generate_next_block_including(txid_b);
+
+        // Restore from the seed; scan B first, then A.
+        st.reset();
+        st.wallet_mut()
+            .create_account("zc3645-restored", &seed, &birthday, None)
+            .unwrap();
+        st.scan_cached_blocks(height_b, 1);
+        st.scan_cached_blocks(height_a, 1);
+
+        assert_eq!(
+            row_state(st.wallet().conn(), &txid_b),
+            Some((false, Some(u32::from(height_b)))),
+            "precondition: B's row exists, is mined at B's height and has no raw"
+        );
+
+        RestoredSendAll {
+            st,
+            txid_b,
+            height_b,
+            raw_b,
+        }
+    }
+
+    /// C1: after the restore, B is requested for enhancement once the sweep has run (the sweep
+    /// runs before every `transactionDataRequests()`).
+    fn c1_spend_found_from_nullifier_map_is_requested<T: ShieldedPoolTester>() {
+        let mut s = restored_send_all::<T>();
+        let queued = queue_unread_mined_transactions(s.st.wallet_mut().conn_mut()).unwrap();
+        assert!(
+            has_enhancement_request(s.st.wallet().db(), &s.txid_b),
+            "C1: B (a spend found from the nullifier map) has no Enhancement request after the sweep"
+        );
+        assert_eq!(queued, vec![s.txid_b], "C1: the sweep reports the one row it queued");
+    }
+
+    /// C6: fetching B and storing it sets `raw`, clears the request, and recovers the sent memo by OVK.
+    fn c6_fetched_spend_is_read_in_full<T: ShieldedPoolTester>() {
+        let mut s = restored_send_all::<T>();
+        queue_unread_mined_transactions(s.st.wallet_mut().conn_mut()).unwrap();
+        assert!(
+            has_enhancement_request(s.st.wallet().db(), &s.txid_b),
+            "C6: B is requested before the fetch"
+        );
+        let sent_memos = |conn: &rusqlite::Connection, txid: &TxId| -> Vec<Vec<u8>> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT sn.memo FROM sent_notes sn JOIN transactions t ON t.id_tx = sn.transaction_id
+                     WHERE t.txid = ? AND sn.memo IS NOT NULL",
+                )
+                .unwrap();
+            stmt.query_map([txid.as_ref()], |r| r.get::<_, Vec<u8>>(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert!(sent_memos(s.st.wallet().conn(), &s.txid_b).is_empty());
+
+        let network = *s.st.network();
+        let outcome = decrypt_and_store_requested(
+            &network,
+            s.st.wallet_mut().db_mut(),
+            &s.raw_b,
+            s.txid_b,
+            Some(s.height_b),
+        );
+        assert!(matches!(outcome, Ok(StoreOutcome::Stored)), "C6: {outcome:?}");
+        assert_eq!(
+            row_state(s.st.wallet().conn(), &s.txid_b),
+            Some((true, Some(u32::from(s.height_b)))),
+            "C6: B has raw after the store"
+        );
+        assert!(
+            !has_enhancement_request(s.st.wallet().db(), &s.txid_b),
+            "C6: B's request is cleared"
+        );
+        let expected = MemoBytes::from(Memo::from_str(C6_MEMO).unwrap());
+        assert_eq!(
+            sent_memos(s.st.wallet().conn(), &s.txid_b),
+            vec![expected.as_slice().to_vec()],
+            "C6: the sent memo is recovered through the OVK"
+        );
+        // The next sweep adds nothing.
+        assert!(
+            queue_unread_mined_transactions(s.st.wallet_mut().conn_mut())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    /// C7: a reply with another txid, bytes that do not parse, and a store that leaves no `raw`
+    /// are each reported by kind and store nothing.
+    fn c7_typed_outcomes<T: ShieldedPoolTester>() {
+        let mut s = restored_send_all::<T>();
+        queue_unread_mined_transactions(s.st.wallet_mut().conn_mut()).unwrap();
+        let network = *s.st.network();
+
+        let other = TxId::from_bytes([7u8; 32]);
+        let mismatch = decrypt_and_store_requested(
+            &network,
+            s.st.wallet_mut().db_mut(),
+            &s.raw_b,
+            other,
+            Some(s.height_b),
+        );
+        assert!(
+            matches!(mismatch, Ok(StoreOutcome::TxidMismatch)),
+            "C7: B's bytes asked for as another txid: {mismatch:?}"
+        );
+        assert_eq!(
+            row_state(s.st.wallet().conn(), &s.txid_b),
+            Some((false, Some(u32::from(s.height_b)))),
+            "C7: a mismatched reply stores nothing"
+        );
+        assert!(has_enhancement_request(s.st.wallet().db(), &s.txid_b));
+
+        let garbage = decrypt_and_store_requested(
+            &network,
+            s.st.wallet_mut().db_mut(),
+            &[0xffu8; 40],
+            s.txid_b,
+            Some(s.height_b),
+        );
+        assert!(
+            matches!(garbage, Ok(StoreOutcome::TxParse)),
+            "C7: bytes that do not parse: {garbage:?}"
+        );
+
+        // A transaction that has nothing to do with the wallet is not stored (the early return of
+        // store_decrypted_tx): reported as NotStored, not as Stored.
+        let unrelated = empty_tx(TxVersion::V5, BranchId::Nu5, s.height_b);
+        let unrelated_txid = unrelated.txid();
+        let mut unrelated_bytes = vec![];
+        unrelated.write(&mut unrelated_bytes).unwrap();
+        let not_stored = decrypt_and_store_requested(
+            &network,
+            s.st.wallet_mut().db_mut(),
+            &unrelated_bytes,
+            unrelated_txid,
+            Some(s.height_b),
+        );
+        assert!(
+            matches!(not_stored, Ok(StoreOutcome::NotStored)),
+            "C7: a store that leaves no raw: {not_stored:?}"
+        );
+    }
+
+    #[test]
+    fn c1_sapling() {
+        c1_spend_found_from_nullifier_map_is_requested::<SaplingPoolTester>();
+    }
+
+    #[test]
+    fn c1_orchard() {
+        c1_spend_found_from_nullifier_map_is_requested::<OrchardPoolTester>();
+    }
+
+    #[test]
+    fn c6_sapling() {
+        c6_fetched_spend_is_read_in_full::<SaplingPoolTester>();
+    }
+
+    #[test]
+    fn c6_orchard() {
+        c6_fetched_spend_is_read_in_full::<OrchardPoolTester>();
+    }
+
+    #[test]
+    fn c7_sapling() {
+        c7_typed_outcomes::<SaplingPoolTester>();
+    }
+
+    #[test]
+    fn c7_orchard() {
+        c7_typed_outcomes::<OrchardPoolTester>();
+    }
+
+    /// A unique wallet database file for one test, removed on drop.
+    struct TempDbPath(std::path::PathBuf);
+    impl Drop for TempDbPath {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    fn temp_db_path(name: &str) -> TempDbPath {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        TempDbPath(std::env::temp_dir().join(format!(
+            "zc3645-{name}-{}-{nanos}.sqlite",
+            std::process::id()
+        )))
+    }
+
+    fn insert_tx(conn: &rusqlite::Connection, txid: &TxId, mined: Option<u32>, raw: Option<&[u8]>) {
+        conn.execute(
+            "INSERT INTO transactions (txid, mined_height, raw, min_observed_height)
+             VALUES (?, ?, ?, ?)",
+            rusqlite::params![txid.as_ref(), mined, raw, mined.unwrap_or(150)],
+        )
+        .unwrap();
+    }
+
+    /// C5 (and C3/C4 as changed by the Fable critique), on a database made by `init_wallet_db`:
+    /// the sweep queues exactly the mined rows without `raw` and without an Enhancement request,
+    /// with the table, columns and query-type code the crate itself reads back; a second run adds
+    /// nothing; a request deleted by a TxidNotRecognized or Mined status update comes back.
+    #[test]
+    fn c5_sweep_on_a_real_wallet_database() {
+        let path = temp_db_path("c5");
+        let mut db =
+            WalletDb::for_path(&path.0, Network::MainNetwork, SystemClock, OsRng).unwrap();
+        init_wallet_db(&mut db, None).unwrap();
+        db.update_chain_tip(BlockHeight::from(200)).unwrap();
+
+        let unread = TxId::from_bytes([1u8; 32]);
+        let read = TxId::from_bytes([2u8; 32]);
+        let unmined = TxId::from_bytes([3u8; 32]);
+        let already_queued = TxId::from_bytes([4u8; 32]);
+        let status_only = TxId::from_bytes([5u8; 32]);
+        {
+            let conn = rusqlite::Connection::open(&path.0).unwrap();
+            insert_tx(&conn, &unread, Some(100), None);
+            insert_tx(&conn, &read, Some(100), Some(&[0u8]));
+            insert_tx(&conn, &unmined, None, None);
+            insert_tx(&conn, &already_queued, Some(100), None);
+            insert_tx(&conn, &status_only, Some(100), None);
+            conn.execute(
+                "INSERT INTO tx_retrieval_queue (txid, query_type) VALUES (?, ?)",
+                rusqlite::params![already_queued.as_ref(), ENHANCEMENT_CODE],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tx_retrieval_queue (txid, query_type) VALUES (?, 0)",
+                [status_only.as_ref()],
+            )
+            .unwrap();
+        }
+
+        let mut conn = rusqlite::Connection::open(&path.0).unwrap();
+        let mut queued = queue_unread_mined_transactions(&mut conn).unwrap();
+        queued.sort_by_key(|t| *t.as_ref());
+        assert_eq!(queued, vec![unread, status_only], "C5: what the sweep queued");
+        for txid in [&unread, &already_queued, &status_only] {
+            assert!(
+                has_enhancement_request(&db, txid),
+                "C5: a mined row without raw is requested for enhancement"
+            );
+            assert_eq!(enhancement_rows(&conn, txid), 1, "C5: one request per row");
+        }
+        assert!(!has_enhancement_request(&db, &read), "C5: a row with raw is not requested");
+        assert!(!has_enhancement_request(&db, &unmined), "C5: an unmined row is not requested");
+        assert!(
+            queue_unread_mined_transactions(&mut conn).unwrap().is_empty(),
+            "C5: a second sweep adds nothing"
+        );
+
+        // C3: "not found" deletes the request of a mined row (upstream); the sweep restores it.
+        db.set_transaction_status(unread, TransactionStatus::TxidNotRecognized)
+            .unwrap();
+        assert!(!has_enhancement_request(&db, &unread));
+        assert_eq!(queue_unread_mined_transactions(&mut conn).unwrap(), vec![unread]);
+        assert!(has_enhancement_request(&db, &unread), "C3: restored after not-found");
+
+        // C4: a Mined status deletes the request whether or not raw is set; the sweep restores it.
+        db.set_transaction_status(unread, TransactionStatus::Mined(BlockHeight::from(100)))
+            .unwrap();
+        assert!(!has_enhancement_request(&db, &unread));
+        assert_eq!(queue_unread_mined_transactions(&mut conn).unwrap(), vec![unread]);
+        assert!(has_enhancement_request(&db, &unread), "C4: restored after Mined");
+    }
+
+    fn empty_tx(version: TxVersion, branch: BranchId, expiry: BlockHeight) -> Transaction {
+        let data: TransactionData<Authorized> = match version {
+            TxVersion::V6 => {
+                TransactionData::from_parts_v6(branch, 0, expiry, None, None, None, None)
+            }
+            _ => TransactionData::from_parts(version, branch, 0, expiry, None, None, None, None),
+        };
+        data.freeze().unwrap()
+    }
+
+    /// Parse fixtures for every transaction version valid on mainnet through NU7 (critique §2.8):
+    /// v1 and v2 (Sprout era), v3 (Overwinter), v4 (Sapling to Canopy), v5 (NU5 to NU6.2) and v6
+    /// (NU6.3 Ironwood and NU7). Each is written by the crate's own encoder and must parse as
+    /// fetched bytes do, with the mined height of its era.
+    #[test]
+    fn every_mainnet_transaction_version_parses() {
+        let network = Network::MainNetwork;
+        let at = |nu: Option<NetworkUpgrade>| -> BlockHeight {
+            nu.map(|nu| network.activation_height(nu).expect("activated on mainnet") + 10)
+                .unwrap_or(BlockHeight::from(1000))
+        };
+        let cases = [
+            (TxVersion::Sprout(1), BranchId::Sprout, at(None)),
+            (TxVersion::Sprout(2), BranchId::Sprout, at(None)),
+            (TxVersion::V3, BranchId::Overwinter, at(Some(NetworkUpgrade::Overwinter))),
+            (TxVersion::V4, BranchId::Sapling, at(Some(NetworkUpgrade::Sapling))),
+            (TxVersion::V4, BranchId::Canopy, at(Some(NetworkUpgrade::Canopy))),
+            (TxVersion::V5, BranchId::Nu5, at(Some(NetworkUpgrade::Nu5))),
+            (TxVersion::V5, BranchId::Nu6, at(Some(NetworkUpgrade::Nu6))),
+            (TxVersion::V6, BranchId::Nu6_3, at(Some(NetworkUpgrade::Nu6_3))),
+            (TxVersion::V6, BranchId::Nu7, at(Some(NetworkUpgrade::Nu7))),
+        ];
+        for (version, branch, height) in cases {
+            let tx = empty_tx(version, branch, height);
+            let mut bytes = vec![];
+            tx.write(&mut bytes).unwrap();
+            let parsed = parse_fetched_transaction(&network, &bytes, Some(height))
+                .unwrap_or_else(|e| panic!("{version:?} at {branch:?} does not parse: {e}"));
+            assert_eq!(parsed.txid(), tx.txid(), "{version:?} at {branch:?}");
+            assert_eq!(parsed.version(), version);
+        }
+    }
+}
