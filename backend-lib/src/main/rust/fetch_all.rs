@@ -87,15 +87,15 @@ mod tests {
 
     use secrecy::SecretVec;
     use zcash_client_backend::data_api::{
-        Account as _, AccountBirthday, TransactionDataRequest, TransactionStatus, WalletRead,
-        WalletWrite,
+        AccountBirthday, TransactionDataRequest, TransactionStatus, WalletRead, WalletWrite,
         testing::{
-            TestBuilder, pool::ShieldedPoolTester, single_output_change_strategy,
+            TestBuilder, TestCache, pool::ShieldedPoolTester, single_output_change_strategy,
             orchard::OrchardPoolTester, sapling::SaplingPoolTester,
         },
         wallet::{ConfirmationsPolicy, input_selection::GreedyInputSelector},
     };
     use zcash_client_backend::fees::StandardFeeRule;
+    use zcash_client_backend::proto::compact_formats::CompactBlock;
     use zcash_client_backend::wallet::OvkPolicy;
     use zcash_client_backend::zip321::{Payment, TransactionRequest};
     use zcash_client_sqlite::{
@@ -148,13 +148,58 @@ mod tests {
         .unwrap()
     }
 
+    /// A block cache that hides the outputs of chosen transactions from the compact scan: their
+    /// note commitments stay (the commitment trees are unchanged), their compact ciphertexts are
+    /// flipped, so no trial decryption succeeds. The full transaction is untouched.
+    ///
+    /// `zcash_client_backend` 0.25 gives every spend it builds a shielded change output, zero-valued
+    /// for a Send All (`fees/common.rs`, case 2), and that output makes the spend relevant to the
+    /// compact scan, which queues its retrieval. ZC-3645's spend has no output the wallet can see in
+    /// a compact block: one made by another wallet holding the same seed, or by a build that did not
+    /// add zero-valued change. Hiding B's outputs gives that shape with this crate's own builder.
+    struct HiddenOutputsCache {
+        inner: BlockCache,
+        hidden: std::sync::Arc<std::sync::Mutex<Vec<TxId>>>,
+    }
+
+    impl TestCache for HiddenOutputsCache {
+        type BsError = <BlockCache as TestCache>::BsError;
+        type BlockSource = <BlockCache as TestCache>::BlockSource;
+        type InsertResult = <BlockCache as TestCache>::InsertResult;
+
+        fn block_source(&self) -> &Self::BlockSource {
+            self.inner.block_source()
+        }
+
+        fn insert(&mut self, cb: &CompactBlock) -> Self::InsertResult {
+            let hidden = self.hidden.lock().unwrap().clone();
+            let mut cb = cb.clone();
+            for ctx in cb.vtx.iter_mut() {
+                if hidden.iter().any(|t| t.as_ref().as_slice() == ctx.txid.as_slice()) {
+                    for out in ctx.outputs.iter_mut() {
+                        out.ciphertext.iter_mut().for_each(|b| *b ^= 0xff);
+                    }
+                    for act in ctx.actions.iter_mut().chain(ctx.ironwood_actions.iter_mut()) {
+                        act.ciphertext.iter_mut().for_each(|b| *b ^= 0xff);
+                    }
+                }
+            }
+            self.inner.insert(&cb)
+        }
+
+        fn truncate_to_height(&mut self, height: BlockHeight) {
+            self.inner.truncate_to_height(height)
+        }
+    }
+
     /// The restore state of ZC-3645 for one pool: block A pays the wallet one note, block B spends
-    /// all of it to an outside address with no change (a Send All). The wallet is then restored from
-    /// its seed and scans B before A, as tip-first scanning does. B's row is created from the
-    /// nullifier map when A is scanned; it is mined and has no `raw`.
+    /// all of it to an outside address (a Send All) and its compact block shows no output the wallet
+    /// can decrypt (see [`HiddenOutputsCache`]). The wallet is then restored from its seed and scans
+    /// B before A, as tip-first scanning does. B's row is created from the nullifier map when A is
+    /// scanned; it is mined, has no `raw` and no Enhancement request.
     struct RestoredSendAll {
         st: zcash_client_backend::data_api::testing::TestState<
-            BlockCache,
+            HiddenOutputsCache,
             zcash_client_sqlite::testing::db::TestDb,
             zcash_protocol::local_consensus::LocalNetwork,
         >,
@@ -164,9 +209,13 @@ mod tests {
     }
 
     fn restored_send_all<T: ShieldedPoolTester>() -> RestoredSendAll {
+        let hidden = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut st = TestBuilder::new()
             .with_data_store_factory(TestDbFactory::default())
-            .with_block_cache(BlockCache::new())
+            .with_block_cache(HiddenOutputsCache {
+                inner: BlockCache::new(),
+                hidden: hidden.clone(),
+            })
             .build();
 
         let seed = SecretVec::new(vec![0x45u8; 32]);
@@ -187,7 +236,7 @@ mod tests {
         assert_eq!(st.get_total_balance(account), value);
 
         // Send All: 90,000 to an outside address and 10,000 fee (two logical actions at 5,000 on
-        // this test network), so the transaction has no change output.
+        // this test network); the only change output is zero-valued.
         let outside = T::fvk_default_address(&T::sk_to_fvk(&T::sk(&[0xf5; 32])));
         let memo = MemoBytes::from(Memo::from_str(C6_MEMO).unwrap());
         let request = TransactionRequest::new(vec![
@@ -219,6 +268,7 @@ mod tests {
             Zatoshis::ZERO,
             "the spend must leave no change"
         );
+        hidden.lock().unwrap().push(txid_b);
 
         let mut raw_b = vec![];
         st.wallet()
@@ -241,6 +291,11 @@ mod tests {
             row_state(st.wallet().conn(), &txid_b),
             Some((false, Some(u32::from(height_b)))),
             "precondition: B's row exists, is mined at B's height and has no raw"
+        );
+        assert_eq!(
+            enhancement_rows(st.wallet().conn(), &txid_b),
+            0,
+            "precondition: B (found from the nullifier map) has no Enhancement request"
         );
 
         RestoredSendAll {
@@ -275,7 +330,7 @@ mod tests {
             let mut stmt = conn
                 .prepare(
                     "SELECT sn.memo FROM sent_notes sn JOIN transactions t ON t.id_tx = sn.transaction_id
-                     WHERE t.txid = ? AND sn.memo IS NOT NULL",
+                     WHERE t.txid = ? AND sn.memo IS NOT NULL AND sn.to_account_id IS NULL",
                 )
                 .unwrap();
             stmt.query_map([txid.as_ref()], |r| r.get::<_, Vec<u8>>(0))
@@ -442,6 +497,16 @@ mod tests {
             WalletDb::for_path(&path.0, Network::MainNetwork, SystemClock, OsRng).unwrap();
         init_wallet_db(&mut db, None).unwrap();
         db.update_chain_tip(BlockHeight::from(200)).unwrap();
+        // With no account, update_chain_tip records no scan range; the crate's
+        // transaction_data_requests() returns nothing without a known chain tip.
+        rusqlite::Connection::open(&path.0)
+            .unwrap()
+            .execute(
+                "INSERT INTO scan_queue (block_range_start, block_range_end, priority)
+                 VALUES (1, 201, 10)",
+                [],
+            )
+            .unwrap();
 
         let unread = TxId::from_bytes([1u8; 32]);
         let read = TxId::from_bytes([2u8; 32]);
