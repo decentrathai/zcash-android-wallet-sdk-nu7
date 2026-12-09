@@ -145,9 +145,14 @@ by accident.
 - **A failing fetch never fails a sync range (ZC-3655)**. Before, one failed fetch or store was emitted as
   `EnhanceFailed`, which ended the range; five in a row stopped the processor. Now an internal scheduler
   (`TxFetchScheduler`) owns every fetch failure: full-jitter backoff per request (uniform in
-  `[0, min(30 min, 30 s * 2^(n-1))]`), never given up, at most two waiting requests attempted per cycle (the
-  longest-due first), a random first delay of up to 2 min for a row the sweep queued and the scheduler has not seen
-  (after a restart), entries dropped when their request leaves the list. A failure of the wallet's own reply (not
+  `[0, min(30 min, 30 s * 2^(n-1))]` after the n-th failure), never given up. A first attempt starts at once and
+  takes no slot; at most two failed requests are retried per cycle (the longest-due first). A row the sweep queued
+  and the scheduler has no record of (after a restart, or a spend found from the nullifier map) waits a random first
+  delay of up to 2 min, and at most ten such rows start per cycle. A request that leaves the list keeps its failure
+  record for up to 2 h (the last 1024 such requests), so its backoff survives the sweep queueing it again. A sweep
+  that fails, a request list that cannot be read, a failed request about a transparent address and a fallback client
+  that cannot be created are logged too; none is emitted as `EnhanceFailed`, so none counts toward the processor's
+  stop after five failures in a row. A failure of the wallet's own reply (not
   found, download or Tor failure, another txid, bytes that do not parse) moves the next attempt to the next server;
   a store error stays on the same server. Logs carry counts and kinds only, never a txid.
 - **Other servers, Tor only (Fable critique, change 6)**: `Synchronizer.new` takes `fetchFallbackEndpoints`, the
@@ -158,7 +163,8 @@ by accident.
   disposed on `close()`.
 - **Tor connections per fetch**: with Tor on, each transaction fetch (wallet server and fallback) uses a new Tor
   connection that is closed after the call (`ServiceMode.UniqueTor`); before, a `Group("fetch-<txid>")` connection
-  stayed open per txid until an error.
+  stayed open per txid until an error. (A `Group` name was only a key of the client's local connection cache,
+  never sent; `UniqueTor` has none.)
 - Unchanged: the public API except the new optional parameter; the wire, stored formats and every 3.0.0 JNI
   function.
 - Not covered: Ironwood has no pool tester in the test crates, so C1/C6/C7 run for Sapling and Orchard only (the

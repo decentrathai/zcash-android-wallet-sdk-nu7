@@ -2205,7 +2205,7 @@ class CompactBlockProcessor internal constructor(
     }
 
     @VisibleForTesting
-    @Suppress("LongMethod")
+    @Suppress("LongMethod", "TooGenericExceptionCaught", "CyclomaticComplexMethod")
     internal fun enhanceTransactionDetails(
         range: ClosedRange<BlockHeight>,
         repository: DerivedDataRepository,
@@ -2229,15 +2229,13 @@ class CompactBlockProcessor internal constructor(
             val newTxDataRequests =
                 runCatching {
                     transactionDataRequests(backend)
-                }.onFailure {
-                    Twig.error(it) { "Failed to get transaction data requests" }
                 }.getOrElse {
-                    emit(
-                        SyncingResult.EnhanceFailed(
-                            range.start,
-                            it as CompactBlockProcessorException.EnhanceTransactionError
-                        )
-                    )
+                    if (it is CancellationException) throw it
+                    // ZC-3645 (outside review, item 3): a request list that cannot be read (a locked database) is
+                    // logged and the cycle ends without a failure; the scheduler keeps its records, the next cycle
+                    // reads again. Nothing here counts toward the processor's stop after RETRIES failures.
+                    Twig.error { "BlockEnhancer requests unreadable error_type=${it::class.simpleName}" }
+                    emit(SyncingResult.EnhanceSuccess)
                     return@flow
                 }
 
@@ -2264,6 +2262,7 @@ class CompactBlockProcessor internal constructor(
                 }
 
                 var deferred = 0
+                var failedAddressRequests = 0
                 val failures = mutableMapOf<FetchFailureKind, Int>()
                 newTxDataRequests.forEachIndexed { index, request ->
                     val reqId = "$cycleId.$index"
@@ -2289,18 +2288,24 @@ class CompactBlockProcessor internal constructor(
                         }
 
                         is TransactionDataRequest.TransactionsInvolvingAddress -> {
-                            val processTaddrTxidsResult =
-                                processTransparentAddressTxids(
-                                    transactionRequest = request,
-                                    downloader = downloader
-                                )
-                            if (processTaddrTxidsResult is SyncingResult.EnhanceFailed) {
-                                val errorType = processTaddrTxidsResult.exception::class.simpleName
-                                Twig.error {
-                                    "BlockEnhancer [$reqId] type=$typeName failed error_type=$errorType"
+                            // ZC-3645 (outside review, item 3): a failed address request is logged, never emitted
+                            // as EnhanceFailed; the wallet lists it again while it is due, so the next cycle retries.
+                            val errorType =
+                                try {
+                                    val result =
+                                        processTransparentAddressTxids(
+                                            transactionRequest = request,
+                                            downloader = downloader
+                                        )
+                                    (result as? SyncingResult.EnhanceFailed)?.exception?.let { it::class.simpleName }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    e::class.simpleName
                                 }
-                                emit(processTaddrTxidsResult)
-                                // We intentionally do not terminate the batch enhancing here, just reporting it
+                            if (errorType != null) {
+                                failedAddressRequests++
+                                Twig.error { "BlockEnhancer [$reqId] type=$typeName failed error_type=$errorType" }
                             }
                         }
                     }
@@ -2309,6 +2314,7 @@ class CompactBlockProcessor internal constructor(
                 Twig.info {
                     "BlockEnhancer cycle complete [$cycleId] deferred=$deferred" +
                         " failed=${failures.entries.joinToString(",") { "${it.key}:${it.value}" }}" +
+                        " failed_address=$failedAddressRequests" +
                         " waiting=${txFetchScheduler.pendingCount()} servers=${txFetchSources.serverCount}"
                 }
             }

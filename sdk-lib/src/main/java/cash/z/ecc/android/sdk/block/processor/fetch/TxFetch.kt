@@ -63,33 +63,48 @@ internal data class TxFetchKey(
 /**
  * Decides when a transaction-data request may be attempted again and which server it goes to (ZC-3645).
  *
- * - A request with no entry (seen for the first time, not swept) is attempted at once: upstream behaviour.
- * - A failed request waits a full-jitter delay, drawn independently per request: uniform in
- *   `[0, min(maxDelay, baseDelay * 2^(attempts - 1))]`. It is never given up.
- * - A request the sweep queued and this scheduler has not seen (a row unread since before this process started)
- *   waits a random first delay in `[0, restartSpread]`, so a restart does not fetch them all at once.
- * - At most [maxRetriesPerCycle] waiting requests are attempted per cycle, the longest-due first, so retries keep no
- *   rhythm that links them and none starves.
- * - Entries whose request is no longer in the wallet's request list are dropped at the start of each cycle.
+ * The numbers (outside review of DESIGN_v1, item 4):
+ * - A request with no failure record (seen for the first time, not swept) is attempted at once, as upstream does; a
+ *   first attempt takes no slot of either cap below.
+ * - After its n-th failure a request waits a full-jitter delay drawn independently per request, uniform in
+ *   `[0, min(maxDelay, baseDelay * 2^(n-1))]`: 30 s, 60 s, ... up to 30 min. It is never given up.
+ * - At most [maxRetriesPerCycle] (2) failed requests are attempted per cycle, the longest-due first, so retries keep
+ *   no rhythm that links them and none starves.
+ * - A row the sweep queued that the scheduler has no record of (an unread row from before this process started, or a
+ *   spend found from the nullifier map) waits a random first delay in `[0, restartSpread]` (2 min), and at most
+ *   [maxSweptFirstPerCycle] (10) of them start per cycle: no burst after a restart, and a restore's unread rows are
+ *   read within minutes, not hours.
+ * - A request that leaves the request list (a "not found" deletes it, a failed sweep or read misses it) keeps its
+ *   failure record for up to [forgetAfterMillis] (2 h) and among the last [forgetAfterCount] (1024) dropped ones, so
+ *   coming back (by the sweep or otherwise) does not reset its backoff (item 1).
  *
  * Nothing here holds a txid in a log: the processor logs counts only.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 internal class TxFetchScheduler(
     private val nowMillis: () -> Long = { System.nanoTime() / NANOS_PER_MILLI },
     private val random: Random = Random.Default,
     val baseDelayMillis: Long = BASE_DELAY_MILLIS,
     val maxDelayMillis: Long = MAX_DELAY_MILLIS,
     val restartSpreadMillis: Long = RESTART_SPREAD_MILLIS,
-    val maxRetriesPerCycle: Int = MAX_RETRIES_PER_CYCLE
+    val maxRetriesPerCycle: Int = MAX_RETRIES_PER_CYCLE,
+    val maxSweptFirstPerCycle: Int = MAX_SWEPT_FIRST_PER_CYCLE,
+    val forgetAfterMillis: Long = FORGET_AFTER_MILLIS,
+    val forgetAfterCount: Int = FORGET_AFTER_COUNT
 ) {
     private class Entry(
         var attempts: Int,
         var nextAttemptAt: Long,
-        var serverIndex: Int
-    )
+        var serverIndex: Int,
+        var lastFailureAt: Long
+    ) {
+        var droppedAt: Long = 0
+    }
 
     private val entries = HashMap<TxFetchKey, Entry>()
+
+    /** Failure records of requests no longer in the list, oldest drop first. */
+    private val dropped = LinkedHashMap<TxFetchKey, Entry>()
     private var allowedThisCycle: Set<TxFetchKey> = emptySet()
 
     /** Starts an enhancement cycle: [requested] are the requests of this cycle, [swept] the ones the sweep queued. */
@@ -99,20 +114,42 @@ internal class TxFetchScheduler(
         swept: Set<TxFetchKey>
     ) {
         val now = nowMillis()
-        entries.keys.retainAll(requested)
+        forgetOld(now)
+        // Requests that left the list keep their record for a while.
+        entries.entries
+            .filter { it.key !in requested }
+            .sortedBy { it.value.lastFailureAt }
+            .forEach { (key, entry) ->
+                entries.remove(key)
+                entry.droppedAt = now
+                dropped.remove(key)
+                dropped[key] = entry
+            }
+        while (dropped.size > forgetAfterCount) {
+            dropped.remove(dropped.keys.first())
+        }
+        // Requests that came back resume their record.
+        requested
+            .filter { it in dropped }
+            .forEach { entries[it] = dropped.remove(it)!! }
+        // Swept rows never seen: a random first delay.
         swept
             .filter { it in requested && it !in entries }
-            .forEach { entries[it] = Entry(0, now + random.nextLong(0, restartSpreadMillis + 1), 0) }
+            .forEach { entries[it] = Entry(0, now + random.nextLong(0, restartSpreadMillis + 1), 0, now) }
+
+        val due = entries.entries.filter { now >= it.value.nextAttemptAt }.sortedBy { it.value.nextAttemptAt }
         allowedThisCycle =
-            entries.entries
-                .filter { now >= it.value.nextAttemptAt }
-                .sortedBy { it.value.nextAttemptAt }
-                .take(maxRetriesPerCycle)
-                .map { it.key }
-                .toSet()
+            (
+                due.filter { it.value.attempts > 0 }.take(maxRetriesPerCycle) +
+                    due.filter { it.value.attempts == 0 }.take(maxSweptFirstPerCycle)
+            ).map { it.key }.toSet()
     }
 
-    /** Whether [key] may be attempted now; a waiting request only when due and within this cycle's cap. */
+    private fun forgetOld(now: Long) {
+        dropped.entries.removeAll { now - it.value.droppedAt > forgetAfterMillis }
+    }
+
+    /** Whether [key] may be attempted now; a waiting request only when due and within this cycle's caps. */
     @Synchronized
     fun tryStart(key: TxFetchKey): Boolean = key !in entries || key in allowedThisCycle
 
@@ -127,8 +164,9 @@ internal class TxFetchScheduler(
         serverCount: Int
     ) {
         val now = nowMillis()
-        val entry = entries.getOrPut(key) { Entry(0, now, 0) }
+        val entry = entries.getOrPut(key) { dropped.remove(key) ?: Entry(0, now, 0, now) }
         entry.attempts++
+        entry.lastFailureAt = now
         entry.serverIndex =
             when {
                 serverCount <= 1 -> 0
@@ -143,6 +181,7 @@ internal class TxFetchScheduler(
     @Synchronized
     fun recordSuccess(key: TxFetchKey) {
         entries.remove(key)
+        dropped.remove(key)
     }
 
     /** The number of requests that wait for another attempt. */
@@ -156,6 +195,9 @@ internal class TxFetchScheduler(
         const val MAX_DELAY_MILLIS = 30L * 60_000L
         const val RESTART_SPREAD_MILLIS = 2L * 60_000L
         const val MAX_RETRIES_PER_CYCLE = 2
+        const val MAX_SWEPT_FIRST_PER_CYCLE = 10
+        const val FORGET_AFTER_MILLIS = 2L * 60L * 60_000L
+        const val FORGET_AFTER_COUNT = 1024
     }
 }
 
