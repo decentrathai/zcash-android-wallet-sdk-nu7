@@ -7,7 +7,9 @@ import cash.z.ecc.android.sdk.block.processor.model.SyncingResult
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.block.CompactBlockDownloader
+import cash.z.ecc.android.sdk.internal.model.OutputStatusFilter
 import cash.z.ecc.android.sdk.internal.model.TransactionDataRequest
+import cash.z.ecc.android.sdk.internal.model.TransactionStatusFilter
 import cash.z.ecc.android.sdk.internal.repository.CompactBlockRepository
 import cash.z.ecc.android.sdk.internal.repository.DerivedDataRepository
 import cash.z.ecc.android.sdk.internal.transaction.OutboundTransactionManager
@@ -86,7 +88,8 @@ class CompactBlockProcessorFetchAllTest {
 
     private class Fixture(
         isTorEnabled: Boolean = true,
-        primaryBundled: Boolean = true
+        primaryBundled: Boolean = true,
+        fallbackCannotBeCreated: Boolean = false
     ) {
         val log: MutableList<String> = Collections.synchronizedList(mutableListOf())
         var now = 0L
@@ -98,6 +101,11 @@ class CompactBlockProcessorFetchAllTest {
         val toSweep: MutableList<ByteArray> = mutableListOf()
         var store: (ByteArray) -> FetchedTxStore = { FetchedTxStore.Stored }
 
+        /** K7b: the sweep or the request read fails (a locked database); requests about addresses. */
+        var sweepFails = false
+        var requestsFail = false
+        val addressRequests: MutableList<TransactionDataRequest> = mutableListOf()
+
         private val backend: TypesafeBackend =
             mock(
                 TypesafeBackend::class.java,
@@ -106,6 +114,7 @@ class CompactBlockProcessorFetchAllTest {
                         "getNetwork" -> ZcashNetwork.Mainnet
                         "queueUnreadTransactions" -> {
                             log += "sweep"
+                            if (sweepFails) throw IllegalStateException("database is locked")
                             val swept = toSweep.filter { s -> requests.none { it.contentEquals(s) } }
                             requests += swept
                             toSweep.clear()
@@ -113,7 +122,8 @@ class CompactBlockProcessorFetchAllTest {
                         }
                         "transactionDataRequests" -> {
                             log += "requests"
-                            requests.map { TransactionDataRequest.Enhancement(it) }
+                            if (requestsFail) throw IllegalStateException("database is locked")
+                            requests.map { TransactionDataRequest.Enhancement(it) } + addressRequests
                         }
                         "decryptAndStoreRequestedTransaction" -> {
                             val expected = invocation.arguments[1] as ByteArray
@@ -158,6 +168,7 @@ class CompactBlockProcessorFetchAllTest {
                 isTorEnabled = isTorEnabled,
                 clientFactory = { endpoint ->
                     check(endpoint == FALLBACK) { "only the bundled fallback may be created" }
+                    check(!fallbackCannotBeCreated) { "no Tor client" }
                     fallback
                 }
             )
@@ -349,6 +360,44 @@ class CompactBlockProcessorFetchAllTest {
             }
             assertEquals(0, failedCycles, "a fetch that keeps failing never fails a cycle")
             assertEquals(bad.size, f.scheduler.pendingCount(), "all three keep waiting; none is dropped")
+        }
+
+    /**
+     * K7b (outside review, item 3): nothing in an enhancement cycle stops the sync. A sweep that fails, a request
+     * list that cannot be read, a request about an address whose fetch fails and a fallback client that cannot be
+     * created are logged; no cycle emits EnhanceFailed, so none counts toward the processor's stop after
+     * [CompactBlockProcessor.RETRIES] failures in a row.
+     */
+    @Test
+    fun k7b_no_failure_in_a_cycle_counts_toward_the_processor_stop() =
+        runTest {
+            val f = Fixture(fallbackCannotBeCreated = true)
+            f.requests += txid(0x81)
+            f.primary.reply = { serverDown() }
+            f.addressRequests +=
+                TransactionDataRequest.TransactionsInvolvingAddress(
+                    address = "taddr-for-test",
+                    startHeight = BlockHeight(RANGE_START),
+                    endHeight = BlockHeight(RANGE_END),
+                    requestAt = null,
+                    txStatusFilter = TransactionStatusFilter.All,
+                    outputStatusFilter = OutputStatusFilter.All
+                )
+
+            var failedCycles = 0
+            repeat(4 * CompactBlockProcessor.RETRIES) { index ->
+                f.sweepFails = index % 2 == 0
+                f.requestsFail = index % 3 == 1
+                f.now += TxFetchScheduler.MAX_DELAY_MILLIS + 1
+                val results = runCatching { f.cycle() }
+                assertTrue(results.isSuccess, "cycle $index ends normally: ${results.exceptionOrNull()}")
+                val list = results.getOrThrow()
+                if (list.any { it is SyncingResult.EnhanceFailed }) failedCycles++
+                assertEquals(SyncingResult.EnhanceSuccess, list.last(), "cycle $index ends in success: $list")
+            }
+            assertEquals(0, failedCycles, "no cycle reports a failure")
+            assertTrue(f.fetches().isNotEmpty(), "the txid is still asked: ${f.log}")
+            assertEquals(1, f.scheduler.pendingCount(), "and still waits for another attempt")
         }
 
     private companion object {

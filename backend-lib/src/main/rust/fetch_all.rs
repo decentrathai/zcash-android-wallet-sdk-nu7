@@ -457,6 +457,27 @@ mod tests {
         );
         assert!(has_enhancement_request(s.st.wallet().db(), &s.txid_b));
 
+        // The txid check compares the parsed transaction's txid with the requested one in the same
+        // (internal) byte order as the request; the display order (reversed bytes) is another txid.
+        let mut reversed_bytes = *s.txid_b.as_ref();
+        reversed_bytes.reverse();
+        let reversed = decrypt_and_store_requested(
+            &network,
+            s.st.wallet_mut().db_mut(),
+            &s.raw_b,
+            TxId::from_bytes(reversed_bytes),
+            Some(s.height_b),
+        );
+        assert!(
+            matches!(reversed, Ok(StoreOutcome::TxidMismatch)),
+            "C7: B's bytes asked for under B's txid in reversed byte order: {reversed:?}"
+        );
+        assert_eq!(
+            row_state(s.st.wallet().conn(), &s.txid_b),
+            Some((false, Some(u32::from(s.height_b)))),
+            "C7: a reversed-order request stores nothing"
+        );
+
         let garbage = decrypt_and_store_requested(
             &network,
             s.st.wallet_mut().db_mut(),
@@ -549,6 +570,65 @@ mod tests {
     /// the sweep queues exactly the mined rows without `raw` and without an Enhancement request,
     /// with the table, columns and query-type code the crate itself reads back; a second run adds
     /// nothing; a request deleted by a TxidNotRecognized or Mined status update comes back.
+    /// C2 (ZC-3656, the transparent creator): a received UTXO stored through
+    /// `put_received_transparent_utxo` creates a mined `transactions` row for its transaction with no
+    /// `raw` and no Enhancement request; the sweep queues it.
+    #[test]
+    fn c2_transparent_utxo_row_is_swept() {
+        use transparent::{
+            bundle::{OutPoint, TxOut},
+            keys::TransparentKeyScope,
+        };
+        use zcash_client_backend::data_api::Account as _;
+        use zcash_client_backend::wallet::WalletTransparentOutput;
+        use zcash_client_backend::keys::UnifiedAddressRequest;
+
+        let mut st = TestBuilder::new()
+            .with_data_store_factory(TestDbFactory::default())
+            .with_block_cache(BlockCache::new())
+            .with_account_from_sapling_activation(BlockHash([0; 32]))
+            .build();
+        let account_id = st.test_account().unwrap().id();
+        let birthday = st.test_account().unwrap().birthday().height();
+        let uaddr = st
+            .wallet()
+            .get_last_generated_address_matching(account_id, UnifiedAddressRequest::AllAvailableKeys)
+            .unwrap()
+            .unwrap();
+        let taddr = *uaddr.transparent().unwrap();
+        let mined = birthday + 100;
+        st.wallet_mut().update_chain_tip(mined + 10).unwrap();
+
+        let utxo_txid = TxId::from_bytes([0x2c; 32]);
+        let utxo = WalletTransparentOutput::from_parts(
+            OutPoint::new(*utxo_txid.as_ref(), 0),
+            TxOut::new(Zatoshis::const_from_u64(50_000), taddr.script().into()),
+            Some(mined),
+            Some(account_id),
+            Some(TransparentKeyScope::EXTERNAL),
+            None,
+        )
+        .unwrap();
+        st.wallet_mut().put_received_transparent_utxo(&utxo).unwrap();
+        assert_eq!(
+            row_state(st.wallet().conn(), &utxo_txid),
+            Some((false, Some(u32::from(mined)))),
+            "precondition: the UTXO's transaction has a mined row without raw"
+        );
+        assert_eq!(
+            enhancement_rows(st.wallet().conn(), &utxo_txid),
+            0,
+            "precondition: put_transparent_output queued no fetch"
+        );
+
+        let queued = queue_unread_mined_transactions(st.wallet_mut().conn_mut()).unwrap();
+        assert_eq!(queued, vec![utxo_txid], "C2: the sweep queues the UTXO's transaction");
+        assert!(
+            has_enhancement_request(st.wallet().db(), &utxo_txid),
+            "C2: the crate reads it back as an Enhancement request"
+        );
+    }
+
     #[test]
     fn c5_sweep_on_a_real_wallet_database() {
         let path = temp_db_path("c5");
