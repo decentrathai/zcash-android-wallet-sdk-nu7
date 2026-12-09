@@ -3,6 +3,7 @@ package cash.z.ecc.android.sdk.block.processor
 import cash.z.ecc.android.sdk.block.processor.fetch.FetchedTxStore
 import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchScheduler
 import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchSources
+import cash.z.ecc.android.sdk.block.processor.model.SyncingResult
 import cash.z.ecc.android.sdk.internal.SaplingParamFetcher
 import cash.z.ecc.android.sdk.internal.TypesafeBackend
 import cash.z.ecc.android.sdk.internal.block.CompactBlockDownloader
