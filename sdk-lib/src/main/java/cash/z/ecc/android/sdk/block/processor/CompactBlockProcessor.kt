@@ -7,6 +7,8 @@ import cash.z.ecc.android.sdk.BuildConfig
 import cash.z.ecc.android.sdk.annotation.OpenForTesting
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.Companion.RETRIES
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.Companion.SYNC_BATCH_SIZE
+import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchScheduler
+import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchSources
 import cash.z.ecc.android.sdk.block.processor.model.BatchSyncProgress
 import cash.z.ecc.android.sdk.block.processor.model.GetMaxScannedHeightResult
 import cash.z.ecc.android.sdk.block.processor.model.GetSubtreeRootsResult
@@ -148,7 +150,9 @@ class CompactBlockProcessor internal constructor(
     private val sdkFlags: SdkFlags,
     private val saplingParamFetcher: SaplingParamFetcher,
     private val pendingSubmitPlanStore: PendingSubmitPlanStore,
-    private val submitPlanExecutor: SubmitPlanExecutor
+    private val submitPlanExecutor: SubmitPlanExecutor,
+    internal val txFetchSources: TxFetchSources = TxFetchSources.none(),
+    private val txFetchScheduler: TxFetchScheduler = TxFetchScheduler()
 ) {
     /**
      * Callback for any non-trivial errors that occur while processing compact blocks.

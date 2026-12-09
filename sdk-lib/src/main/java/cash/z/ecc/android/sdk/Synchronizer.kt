@@ -4,6 +4,7 @@ import android.content.Context
 import cash.z.ecc.android.sdk.Synchronizer.Companion.new
 import cash.z.ecc.android.sdk.WalletInitMode.RestoreWallet
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor
+import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchSources
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.RustLayerException
@@ -924,6 +925,10 @@ interface Synchronizer {
          * [WalletInitMode.RestoreWallet] when restoring an existing wallet that was created at some point in the
          * past. Or use the last [WalletInitMode.ExistingWallet] type for a wallet which is already initialized
          * and needs follow-up block synchronization.
+         * @param fetchFallbackEndpoints the app's bundled servers (ZC-3645). A transaction of the wallet that its own
+         * server does not serve is asked of these too, but only with Tor on and only when [lightWalletEndpoint] is one
+         * of them; a server the user picked that is not in this list never makes the wallet ask another one. Every
+         * entry must use TLS and a host name (not an IP address), or this function throws [IllegalArgumentException].
          *
          * @throws InitializerException.SeedRequired Indicates clients need to call this method again, providing the
          * seed bytes.
@@ -945,8 +950,11 @@ interface Synchronizer {
             walletInitMode: WalletInitMode,
             zcashNetwork: ZcashNetwork,
             isTorEnabled: Boolean,
-            isExchangeRateEnabled: Boolean
+            isExchangeRateEnabled: Boolean,
+            fetchFallbackEndpoints: List<LightWalletEndpoint> = emptyList()
         ): CloseableSynchronizer {
+            // ZC-3645: refused before anything is created (an IP literal or a server without TLS).
+            fetchFallbackEndpoints.forEach { TxFetchSources.requireUsableFallback(it) }
             val applicationContext = context.applicationContext
             // Populates Twig's process/tag columns — without this every SDK log line renders a
             // 27-space empty process field (nothing else ever calls initialize).
@@ -1118,7 +1126,14 @@ interface Synchronizer {
                             sdkFlags = sdkFlags,
                             saplingParamFetcher = saplingParamFetcher,
                             pendingSubmitPlanStore = pendingSubmitPlanStore,
-                            submitPlanExecutor = submitPlanExecutor
+                            submitPlanExecutor = submitPlanExecutor,
+                            txFetchSources =
+                                TxFetchSources.new(
+                                    primaryEndpoint = lightWalletEndpoint,
+                                    bundledEndpoints = fetchFallbackEndpoints,
+                                    isTorEnabled = sdkFlags.isTorEnabled,
+                                    clientFactory = { endpoint -> walletClientFactory.create(endpoint) }
+                                )
                         )
 
                     SdkSynchronizer.new(

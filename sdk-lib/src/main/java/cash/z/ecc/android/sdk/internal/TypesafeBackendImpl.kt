@@ -1,5 +1,6 @@
 package cash.z.ecc.android.sdk.internal
 
+import cash.z.ecc.android.sdk.block.processor.fetch.FetchedTxStore
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.RustLayerException
 import cash.z.ecc.android.sdk.internal.model.JniBlockMeta
@@ -373,6 +374,18 @@ internal class TypesafeBackendImpl(
         FirstClassByteArray(
             backend.decryptAndStoreTransaction(tx, minedHeight?.value)
         )
+
+    override suspend fun decryptAndStoreRequestedTransaction(
+        tx: ByteArray,
+        expectedTxid: ByteArray,
+        minedHeight: BlockHeight?
+    ): FetchedTxStore =
+        FetchedTxStore.fromCode(
+            backend.decryptAndStoreRequestedTransaction(tx, expectedTxid, minedHeight?.value)
+        )
+
+    override suspend fun queueUnreadTransactions(): List<FirstClassByteArray> =
+        backend.queueUnreadTransactions().map { FirstClassByteArray(it) }
 
     override suspend fun setTransactionStatus(
         txId: ByteArray,

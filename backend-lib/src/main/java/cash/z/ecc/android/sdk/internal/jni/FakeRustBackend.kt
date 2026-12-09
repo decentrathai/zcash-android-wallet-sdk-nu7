@@ -163,6 +163,18 @@ class FakeRustBackend(
         error("Intentionally not implemented yet.")
     }
 
+    override suspend fun decryptAndStoreRequestedTransaction(
+        tx: ByteArray,
+        expectedTxid: ByteArray,
+        minedHeight: Long?
+    ): Int {
+        error("Intentionally not implemented yet.")
+    }
+
+    override suspend fun queueUnreadTransactions(): List<ByteArray> {
+        error("Intentionally not implemented yet.")
+    }
+
     override suspend fun initDataDb(seed: ByteArray?): Int {
         error("Intentionally not implemented yet.")
     }

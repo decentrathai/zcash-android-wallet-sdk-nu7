@@ -403,6 +403,29 @@ class RustBackend private constructor(
             )
         }
 
+    override suspend fun decryptAndStoreRequestedTransaction(
+        tx: ByteArray,
+        expectedTxid: ByteArray,
+        minedHeight: Long?
+    ): Int =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            decryptAndStoreRequestedTransaction(
+                dataDbFile.absolutePath,
+                tx,
+                expectedTxid,
+                minedHeight = minedHeight ?: -1,
+                networkId = networkId
+            )
+        }
+
+    override suspend fun queueUnreadTransactions(): List<ByteArray> =
+        withContext(SdkDispatchers.DATABASE_IO) {
+            queueUnreadTransactions(
+                dbDataPath = dataDbFile.absolutePath,
+                networkId = networkId
+            ).asList()
+        }
+
     override suspend fun proposeTransferFromUri(
         accountUuid: ByteArray,
         uri: String
@@ -882,6 +905,22 @@ class RustBackend private constructor(
             minedHeight: Long,
             networkId: Int
         ): ByteArray
+
+        @JvmStatic
+        @Suppress("LongParameterList")
+        private external fun decryptAndStoreRequestedTransaction(
+            dbDataPath: String,
+            tx: ByteArray,
+            expectedTxid: ByteArray,
+            minedHeight: Long,
+            networkId: Int
+        ): Int
+
+        @JvmStatic
+        private external fun queueUnreadTransactions(
+            dbDataPath: String,
+            networkId: Int
+        ): Array<ByteArray>
 
         @JvmStatic
         private external fun setTransactionStatus(

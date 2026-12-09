@@ -12,6 +12,7 @@ import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Initia
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Stopped
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Synced
 import cash.z.ecc.android.sdk.block.processor.CompactBlockProcessor.State.Syncing
+import cash.z.ecc.android.sdk.block.processor.fetch.TxFetchSources
 import cash.z.ecc.android.sdk.exception.CompactBlockProcessorException
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.TorInitializationErrorException
@@ -477,6 +478,7 @@ class SdkSynchronizer private constructor(
             coroutineScope.launch {
                 Twig.info { "Stopping synchronizer $synchronizerKey…" }
                 processor.stop()
+                processor.txFetchSources.dispose()
                 lazyTorClient?.dispose()
                 walletClient.dispose()
                 fetchExchangeChangeUsd?.dispose()
@@ -503,6 +505,7 @@ class SdkSynchronizer private constructor(
                 coroutineScope.launch {
                     Twig.info { "Stopping synchronizer $synchronizerKey…" }
                     processor.stop()
+                    processor.txFetchSources.dispose()
                     lazyTorClient?.dispose()
                     walletClient.dispose()
                     fetchExchangeChangeUsd?.dispose()
@@ -1459,7 +1462,8 @@ internal object DefaultSynchronizerFactory {
         sdkFlags: SdkFlags,
         saplingParamFetcher: SaplingParamFetcher,
         pendingSubmitPlanStore: PendingSubmitPlanStore,
-        submitPlanExecutor: SubmitPlanExecutor
+        submitPlanExecutor: SubmitPlanExecutor,
+        txFetchSources: TxFetchSources = TxFetchSources.none()
     ): CompactBlockProcessor =
         CompactBlockProcessor(
             backend = backend,
@@ -1470,7 +1474,8 @@ internal object DefaultSynchronizerFactory {
             sdkFlags = sdkFlags,
             saplingParamFetcher = saplingParamFetcher,
             pendingSubmitPlanStore = pendingSubmitPlanStore,
-            submitPlanExecutor = submitPlanExecutor
+            submitPlanExecutor = submitPlanExecutor,
+            txFetchSources = txFetchSources
         )
 }
 

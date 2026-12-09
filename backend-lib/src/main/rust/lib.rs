@@ -111,6 +111,7 @@ use crate::utils::{
 };
 
 mod eip681;
+mod fetch_all;
 mod migration;
 mod migration_engine;
 mod migration_keystone;
@@ -187,15 +188,22 @@ fn open_wallet_db<P: Parameters>(
     path: &std::path::Path,
     params: P,
 ) -> anyhow::Result<WalletDb<rusqlite::Connection, P, SystemClock, OsRng>> {
+    let conn = open_wallet_conn(path)?;
+    let retention_interval = anchor_retention_interval(params.network_type());
+    Ok(WalletDb::from_connection(conn, params, SystemClock, OsRng)
+        .with_anchor_retention_interval(retention_interval))
+}
+
+/// The wallet database connection [`open_wallet_db`] wraps: the `rarray` module loaded and
+/// [`WALLET_DB_BUSY_TIMEOUT`] set. ZC-3645: the transaction-fetch sweep uses it directly.
+fn open_wallet_conn(path: &std::path::Path) -> anyhow::Result<rusqlite::Connection> {
     let conn = rusqlite::Connection::open(path)
         .map_err(|e| anyhow!("Error opening wallet database connection: {}", e))?;
     rusqlite::vtab::array::load_module(&conn)
         .map_err(|e| anyhow!("Error loading SQLite array module: {}", e))?;
     conn.busy_timeout(WALLET_DB_BUSY_TIMEOUT)
         .map_err(|e| anyhow!("Error setting the wallet database busy timeout: {}", e))?;
-    let retention_interval = anchor_retention_interval(params.network_type());
-    Ok(WalletDb::from_connection(conn, params, SystemClock, OsRng)
-        .with_anchor_retention_interval(retention_interval))
+    Ok(conn)
 }
 
 fn block_db(env: &mut JNIEnv, fsblockdb_root: JString) -> anyhow::Result<FsBlockDb> {
@@ -2166,6 +2174,64 @@ pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_decryptAn
         Ok(utils::rust_bytes_to_java(env, tx.txid().as_ref())?.into_raw())
     });
 
+    unwrap_exc_or(&mut env, res, ptr::null_mut())
+}
+
+/// ZC-3645: stores a transaction fetched for the request of `expected_txid` and returns a
+/// [`fetch_all::StoreOutcome`] code (0 stored, 1 txid mismatch, 2 parse failure, 3 not stored).
+/// A database or store error is thrown as an exception.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_decryptAndStoreRequestedTransaction<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    tx: JByteArray<'local>,
+    expected_txid: JByteArray<'local>,
+    mined_height: jlong,
+    network_id: jint,
+) -> jint {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.decryptAndStoreRequestedTransaction").entered();
+        let network = parse_network(network_id as u32)?;
+        let mut db_data = wallet_db(env, network, db_data)?;
+        let tx_bytes = utils::java_bytes_to_rust(env, &tx)?;
+        let expected_txid = parse_txid(env, expected_txid)?;
+        let mined_height = BlockHeight::try_from(mined_height).ok();
+        let outcome = fetch_all::decrypt_and_store_requested(
+            &network,
+            &mut db_data,
+            &tx_bytes,
+            expected_txid,
+            mined_height,
+        )?;
+        Ok(outcome.code())
+    });
+    unwrap_exc_or(&mut env, res, -1)
+}
+
+/// ZC-3645: the sweep run before every `transactionDataRequests()`. Returns the txids it queued.
+#[unsafe(no_mangle)]
+pub extern "C" fn Java_cash_z_ecc_android_sdk_internal_jni_RustBackend_queueUnreadTransactions<
+    'local,
+>(
+    mut env: JNIEnv<'local>,
+    _: JClass<'local>,
+    db_data: JString<'local>,
+    network_id: jint,
+) -> jobjectArray {
+    let res = catch_unwind(&mut env, |env| {
+        let _span = tracing::info_span!("RustBackend.queueUnreadTransactions").entered();
+        let _network = parse_network(network_id as u32)?;
+        let mut conn = open_wallet_conn(&path_from_jni(env, db_data)?)?;
+        let txids = fetch_all::queue_unread_mined_transactions(&mut conn)
+            .map_err(|e| anyhow!("Error while queueing unread transactions: {}", e))?;
+        Ok(utils::rust_vec_to_java(env, txids, "[B", |env, txid| {
+            utils::rust_bytes_to_java(env, txid.as_ref())
+        })?
+        .into_raw())
+    });
     unwrap_exc_or(&mut env, res, ptr::null_mut())
 }
 

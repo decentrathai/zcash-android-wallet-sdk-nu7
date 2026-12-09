@@ -2,6 +2,7 @@
 
 package cash.z.ecc.android.sdk.internal
 
+import cash.z.ecc.android.sdk.block.processor.fetch.FetchedTxStore
 import cash.z.ecc.android.sdk.exception.InitializeException
 import cash.z.ecc.android.sdk.exception.PcztException
 import cash.z.ecc.android.sdk.exception.RustLayerException
@@ -291,6 +292,27 @@ internal interface TypesafeBackend {
         tx: ByteArray,
         minedHeight: BlockHeight?
     ): FirstClassByteArray
+
+    /**
+     * ZC-3645: stores a transaction fetched for the request of [expectedTxid].
+     *
+     * @throws RuntimeException on a database or store error
+     */
+    @Throws(RuntimeException::class)
+    suspend fun decryptAndStoreRequestedTransaction(
+        tx: ByteArray,
+        expectedTxid: ByteArray,
+        minedHeight: BlockHeight?
+    ): FetchedTxStore
+
+    /**
+     * ZC-3645: queues an Enhancement request for every mined transaction of the wallet that has no raw data and no
+     * Enhancement request; returns the txids it queued.
+     *
+     * @throws RuntimeException on a database error
+     */
+    @Throws(RuntimeException::class)
+    suspend fun queueUnreadTransactions(): List<FirstClassByteArray>
 
     suspend fun setTransactionStatus(
         txId: ByteArray,

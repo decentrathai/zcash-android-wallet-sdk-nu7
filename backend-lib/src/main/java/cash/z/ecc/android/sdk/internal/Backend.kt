@@ -137,6 +137,30 @@ interface Backend {
     ): ByteArray
 
     /**
+     * ZC-3645: stores a transaction fetched for the request of [expectedTxid].
+     *
+     * @return 0 stored (its raw data is in the wallet), 1 the bytes are a transaction with another txid (nothing
+     * stored), 2 the bytes do not parse as a transaction (nothing stored), 3 the store returned but the row still
+     * has no raw data
+     * @throws RuntimeException on a database or store error
+     */
+    @Throws(RuntimeException::class)
+    suspend fun decryptAndStoreRequestedTransaction(
+        tx: ByteArray,
+        expectedTxid: ByteArray,
+        minedHeight: Long?
+    ): Int
+
+    /**
+     * ZC-3645: queues an Enhancement request for every mined transaction of the wallet that has no raw data and no
+     * Enhancement request, and returns the txids it queued. Run before every [transactionDataRequests].
+     *
+     * @throws RuntimeException on a database error
+     */
+    @Throws(RuntimeException::class)
+    suspend fun queueUnreadTransactions(): List<ByteArray>
+
+    /**
      * Sets up the internal structure of the data database.
      *
      * If `seed` is `null`, database migrations will be attempted without it.
