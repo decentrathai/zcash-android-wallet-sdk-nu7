@@ -244,16 +244,19 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 
 ## Tests
 
-- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 91 pass in five binaries, 14 are ignored
+- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 107 pass in six binaries, 14 are ignored
   (the live-wallet migration tests, which need a real wallet database). The ZIP 2009 tests are
   `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
   -D warnings -A deprecated` is clean (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
   `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`.
 - Scripts and lock policy: `python3 -m unittest discover -s nu7-zchat/tests` (sandboxed, nothing is built);
   `nu7-zchat/audit_gate.sh`; `nu7-zchat/check_vendored.sh`.
-- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 149 tests (`CompactBlockProcessorTorTest` 2 is new
+- Rust, new in `.6`: `fetch_all::tests` (9: C1, C6, C7 for Sapling and Orchard, C2 transparent row, C5 on a
+  database made by `init_wallet_db`, parse fixtures for every mainnet transaction version through NU7).
+- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 169 tests (`CompactBlockProcessorFetchAllTest` 8,
+  `TxFetchSchedulerTest` 7 and `TxFetchSourcesTest` 2 are new in `.6`; `CompactBlockProcessorTorTest` 2 is new
   in `.5`; `FeeRuleToolTest` 4 and `FastestServerFetcherTorTest` 2 are new in `.4`; before: 141)
-  (`StoredAddressNormalizerTest` is 3 of them) and `:backend-lib:testReleaseUnitTest` 38 tests
+  (`StoredAddressNormalizerTest` is 3 of them) and `:backend-lib:testReleaseUnitTest` 51 tests
   (`CombinedWalletClientImplTorTest` 4 is new in `.5`). Rust: `tor::stream_tests` (3, new in `.5`) checks the
   stream method numbers, the request decoding and the status codes the Kotlin side reads.
   `nu7-zchat/tests/test_publish_central.py` (5, new in `.5`) runs `publish_central.sh` in a sandbox. One upstream class, `ConversionsTest`, is written for
