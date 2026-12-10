@@ -127,9 +127,11 @@ by accident.
 ## Changes in .6
 
 - **Every transaction of the wallet's own is fetched and read in full (ZC-3645, W-358)**. After a restore, a spend
-  with no change and no in-wallet recipient (a Send All) is found from the nullifier map when the note it spends is
-  scanned; `zcash_client_sqlite` 0.23.0 creates its row without queueing a fetch, so the row stayed without its raw
-  transaction for good and an app could not read its memo. Four more paths left a mined own row unread: the
+  that shows the wallet no output in its compact block is found only from the nullifier map, when the note it spends
+  is scanned; `zcash_client_sqlite` 0.23.0 creates its row without queueing a fetch, so the row stayed without its raw
+  transaction for good and an app could not read its memo. A spend this SDK builds always has a change output to the
+  wallet (zero-valued when nothing is left, `zcash_client_backend` 0.25), so the compact scan sees it; the case comes
+  from a spend made by another wallet holding the same seed, or by a build that did not add that output. Four more paths left a mined own row unread: the
   transparent twin (spend found by outpoint, ZC-3650), a "not found" reply (also through the public
   `Synchronizer.enhanceTransaction`) deleting the request (ZC-3651), a `Mined` status deleting it, and
   `put_transparent_output` (ZC-3656). Instead of patching `zcash_client_sqlite`, `backend-lib` keeps one invariant:
@@ -164,7 +166,10 @@ by accident.
 - **Tor connections per fetch**: with Tor on, each transaction fetch (wallet server and fallback) uses a new Tor
   connection that is closed after the call (`ServiceMode.UniqueTor`); before, a `Group("fetch-<txid>")` connection
   stayed open per txid until an error. (A `Group` name was only a key of the client's local connection cache,
-  never sent; `UniqueTor` has none.)
+  never sent; `UniqueTor` has none.) A fallback server refuses every other mode before its client is created.
+- **Nothing in an enhancement cycle stops the sync**: in addition to the failures listed above, a status reply whose
+  height cannot be converted counts as a failed attempt, and a transaction count that cannot be read is logged; the
+  cycle goes on.
 - Unchanged: the public API except the new optional parameter; the wire, stored formats and every 3.0.0 JNI
   function.
 - Not covered: Ironwood has no pool tester in the test crates, so C1/C6/C7 run for Sapling and Orchard only (the
@@ -247,17 +252,17 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 - Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 107 pass in six binaries, 14 are ignored
   (the live-wallet migration tests, which need a real wallet database). The ZIP 2009 tests are
   `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
-  -D warnings -A deprecated` is clean (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
-  `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`.
+  -D warnings -A deprecated` passes (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
+  `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`, but clippy reports
+  three of its paths as unreachable, so those three are not guarded (ZC-3675).
 - Scripts and lock policy: `python3 -m unittest discover -s nu7-zchat/tests` (sandboxed, nothing is built);
   `nu7-zchat/audit_gate.sh`; `nu7-zchat/check_vendored.sh`.
 - Rust, new in `.6`: `fetch_all::tests` (9: C1, C6, C7 for Sapling and Orchard, C2 transparent row, C5 on a
   database made by `init_wallet_db`, parse fixtures for every mainnet transaction version through NU7).
-- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 169 tests (`CompactBlockProcessorFetchAllTest` 8,
-  `TxFetchSchedulerTest` 7 and `TxFetchSourcesTest` 2 are new in `.6`; `CompactBlockProcessorTorTest` 2 is new
-  in `.5`; `FeeRuleToolTest` 4 and `FastestServerFetcherTorTest` 2 are new in `.4`; before: 141)
-  (`StoredAddressNormalizerTest` is 3 of them) and `:backend-lib:testReleaseUnitTest` 51 tests
-  (`CombinedWalletClientImplTorTest` 4 is new in `.5`). Rust: `tor::stream_tests` (3, new in `.5`) checks the
+- Kotlin, run by `build_aar.sh`: `:sdk-lib:testReleaseUnitTest` 173 tests, 21 of them new in `.6`
+  (`CompactBlockProcessorFetchAllTest` 11, `TxFetchSchedulerTest` 7, `TxFetchSourcesTest` 3); `.5` had 152
+  (`CompactBlockProcessorTorTest` 2 new in `.5`; `FeeRuleToolTest` 4 and `FastestServerFetcherTorTest` 2 new in
+  `.4`). `:backend-lib:testReleaseUnitTest` 51 tests, as in `.5` (`CombinedWalletClientImplTorTest` 4 new in `.5`). Rust: `tor::stream_tests` (3, new in `.5`) checks the
   stream method numbers, the request decoding and the status codes the Kotlin side reads.
   `nu7-zchat/tests/test_publish_central.py` (5, new in `.5`) runs `publish_central.sh` in a sandbox. One upstream class, `ConversionsTest`, is written for
   JUnit 5 and is not picked up by the module's JUnit 4 runner; that is unchanged from 3.0.0.
