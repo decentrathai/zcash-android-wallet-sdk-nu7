@@ -79,7 +79,7 @@ class CompactBlockProcessorFetchAllTest {
             txId: ByteArray,
             serviceMode: ServiceMode
         ): Response<RawTransactionUnsafe> {
-            log += "fetch $name ${txId.tag()} ${if (serviceMode == ServiceMode.Direct) "Direct" else "Tor"}"
+            log += "fetch $name ${txId.tag()} ${serviceMode.logName()}"
             return reply(txId)
         }
 
@@ -106,6 +106,10 @@ class CompactBlockProcessorFetchAllTest {
         var requestsFail = false
         val addressRequests: MutableList<TransactionDataRequest> = mutableListOf()
 
+        /** ZC-3696: status requests; ZC-3700: the transaction count cannot be read. */
+        val statusRequests: MutableList<ByteArray> = mutableListOf()
+        var countFails = false
+
         private val backend: TypesafeBackend =
             mock(
                 TypesafeBackend::class.java,
@@ -123,7 +127,9 @@ class CompactBlockProcessorFetchAllTest {
                         "transactionDataRequests" -> {
                             log += "requests"
                             if (requestsFail) throw IllegalStateException("database is locked")
-                            requests.map { TransactionDataRequest.Enhancement(it) } + addressRequests
+                            requests.map { TransactionDataRequest.Enhancement(it) } +
+                                statusRequests.map { TransactionDataRequest.GetStatus(it) } +
+                                addressRequests
                         }
                         "decryptAndStoreRequestedTransaction" -> {
                             val expected = invocation.arguments[1] as ByteArray
@@ -138,6 +144,7 @@ class CompactBlockProcessorFetchAllTest {
                         }
                         "setTransactionStatus" -> {
                             log += "status"
+                            statusRequests.removeAll { it.contentEquals(invocation.arguments[0] as ByteArray) }
                             Unit
                         }
                         else -> null
@@ -150,7 +157,10 @@ class CompactBlockProcessorFetchAllTest {
                 DerivedDataRepository::class.java,
                 Answer<Any?> { invocation ->
                     when (invocation.method.name) {
-                        "getTransactionCount" -> 0L
+                        "getTransactionCount" -> {
+                            if (countFails) throw IllegalStateException("database is locked")
+                            0L
+                        }
                         else -> null
                     }
                 }
@@ -210,13 +220,13 @@ class CompactBlockProcessorFetchAllTest {
             val f = Fixture()
             f.requests += txid(1)
             f.cycle()
-            assertEquals(listOf("fetch primary 01 Tor"), f.fetches(), "first attempt on the wallet's own server")
+            assertEquals(listOf("fetch primary 01 UniqueTor"), f.fetches(), "first attempt on the wallet's own server")
 
             f.now += TxFetchScheduler.BASE_DELAY_MILLIS + 1
             val mark = f.log.size
             f.cycle()
             assertEquals(
-                listOf("fetch fallback 01 Tor"),
+                listOf("fetch fallback 01 UniqueTor"),
                 f.fetchesSince(mark),
                 "after not found, the next attempt goes to the bundled fallback, over Tor"
             )
@@ -269,7 +279,7 @@ class CompactBlockProcessorFetchAllTest {
             f.now += TxFetchScheduler.MAX_DELAY_MILLIS + 1
             f.cycle()
             assertEquals(
-                listOf("fetch primary 03 Tor", "fetch fallback 03 Tor", "fetch fallback 03 Tor"),
+                listOf("fetch primary 03 UniqueTor", "fetch fallback 03 UniqueTor", "fetch fallback 03 UniqueTor"),
                 f.fetches(),
                 "a reply with another txid moves to the next server; a store error stays on the same server"
             )
@@ -400,6 +410,72 @@ class CompactBlockProcessorFetchAllTest {
             assertEquals(1, f.scheduler.pendingCount(), "and still waits for another attempt")
         }
 
+    /**
+     * ZC-3696: a status reply whose mined height cannot be converted is a failed download of that request: the cycle
+     * goes on, nothing is written, and the request waits for another attempt.
+     */
+    @Test
+    fun k8_a_status_reply_with_an_unusable_height_is_a_failed_attempt() =
+        runTest {
+            val f = Fixture()
+            f.statusRequests += txid(0x91)
+            f.requests += txid(0x92)
+            val badHeight =
+                mock(
+                    BlockHeightUnsafe::class.java,
+                    Answer<Any?> { if (it.method.name == "getValue") -1L else null }
+                )
+            f.primary.reply = { id ->
+                if (id.contentEquals(txid(0x91))) {
+                    Response.Success(RawTransactionUnsafe.MainChain(ByteArray(8), badHeight))
+                } else {
+                    found()
+                }
+            }
+            val results = runCatching { f.cycle() }
+            assertTrue(results.isSuccess, "the cycle ends normally: ${results.exceptionOrNull()}")
+            assertEquals(SyncingResult.EnhanceSuccess, results.getOrThrow().last())
+            assertFalse(f.log.contains("status"), "no status is written from an unusable reply: ${f.log}")
+            assertTrue(f.log.contains("store 92 Stored"), "the other request is still served: ${f.log}")
+            assertEquals(1, f.scheduler.pendingCount(), "the status request waits for another attempt")
+        }
+
+    /**
+     * ZC-3700: a transaction count that cannot be read (a locked database) is logged; the cycle still serves its
+     * requests and emits no failure.
+     */
+    @Test
+    fun k9_an_unreadable_transaction_count_does_not_fail_the_cycle() =
+        runTest {
+            val f = Fixture()
+            f.countFails = true
+            f.requests += txid(0xa1)
+            f.primary.reply = { found() }
+            val results = runCatching { f.cycle() }
+            assertTrue(results.isSuccess, "the cycle ends normally: ${results.exceptionOrNull()}")
+            val list = results.getOrThrow()
+            assertTrue(list.none { it is SyncingResult.EnhanceFailed }, "no failure: $list")
+            assertEquals(SyncingResult.EnhanceSuccess, list.last())
+            assertTrue(f.log.contains("store a1 Stored"), "the request is served: ${f.log}")
+        }
+
+    /** ZC-3699: every fetch the fallback client sees uses a new Tor connection, never another mode. */
+    @Test
+    fun k10_the_fallback_sees_only_unique_tor() =
+        runTest {
+            val f = Fixture()
+            f.requests += txid(0xb1)
+            f.primary.reply = { notFound() }
+            f.fallback.reply = { notFound() }
+            repeat(6) {
+                f.now += TxFetchScheduler.MAX_DELAY_MILLIS + 1
+                f.cycle()
+            }
+            val fallbackFetches = f.fetches().filter { it.startsWith("fetch fallback") }
+            assertTrue(fallbackFetches.isNotEmpty(), "the fallback was asked: ${f.fetches()}")
+            assertTrue(f.fetches().all { it.endsWith(" UniqueTor") }, "only UniqueTor: ${f.fetches()}")
+        }
+
     private companion object {
         const val TXID_SIZE = 32
         const val RANGE_START = 2_000_000L
@@ -411,6 +487,15 @@ class CompactBlockProcessorFetchAllTest {
         val CUSTOM = LightWalletEndpoint("my-own-node.example.net", 9067, isSecure = true)
 
         fun txid(seed: Int) = ByteArray(TXID_SIZE) { seed.toByte() }
+
+        /** The exact service mode, so that a shared or direct connection shows in the log. */
+        fun ServiceMode.logName() =
+            when (this) {
+                ServiceMode.Direct -> "Direct"
+                ServiceMode.DefaultTor -> "DefaultTor"
+                ServiceMode.UniqueTor -> "UniqueTor"
+                is ServiceMode.Group -> "Group"
+            }
 
         /** The first byte of a test txid in hex: test txids repeat one byte. */
         fun ByteArray.tag() = "%02x".format(this[0])
