@@ -2256,7 +2256,17 @@ class CompactBlockProcessor internal constructor(
 
                 // If the first transaction has been added
                 // Ideally, we could remove this last reference to the transaction view from the enhancing logic
-                if (newTxDataRequests.size.toLong() == repository.getTransactionCount()) {
+                // ZC-3700: a count that cannot be read (a locked database) is logged; the cycle goes on.
+                val transactionCount =
+                    try {
+                        repository.getTransactionCount()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Twig.error { "BlockEnhancer transaction count unreadable error_type=${e::class.simpleName}" }
+                        null
+                    }
+                if (newTxDataRequests.size.toLong() == transactionCount) {
                     Twig.debug { "Encountered the first transaction. This changes the birthday height!" }
                     emit(SyncingResult.UpdateBirthday)
                 }
@@ -2487,7 +2497,17 @@ class CompactBlockProcessor internal constructor(
 
             return when (request) {
                 is TransactionDataRequest.GetStatus -> {
-                    val status = rawTransaction?.toTransactionStatus() ?: TransactionStatus.TxidNotRecognized
+                    // ZC-3696: a reply whose mined height cannot be converted is a failed download, never an
+                    // exception out of the cycle.
+                    val status =
+                        try {
+                            rawTransaction?.toTransactionStatus() ?: TransactionStatus.TxidNotRecognized
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Twig.warn { "BlockEnhancer [$reqId] bad status reply error_type=${e::class.simpleName}" }
+                            return FetchFailureKind.Download
+                        }
                     try {
                         backend.setTransactionStatus(request.txid, status)
                         null

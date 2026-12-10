@@ -213,6 +213,8 @@ internal class FallbackTxSource(
         txId: ByteArray,
         serviceMode: ServiceMode
     ): Response<RawTransactionUnsafe> {
+        // ZC-3699: a fallback server is reached only over a new Tor connection; refused before the client exists.
+        require(serviceMode == ServiceMode.UniqueTor) { "A fallback server is reached only with UniqueTor" }
         val current = mutex.withLock { client ?: clientFactory(endpoint).also { client = it } }
         return current.fetchTransaction(txId, serviceMode)
     }
