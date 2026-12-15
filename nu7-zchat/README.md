@@ -48,6 +48,30 @@ by accident.
 - Unchanged: the public Kotlin API, the JNI functions of 3.0.0 (the libraries export those 121 and `toRevision0`),
   `DEFAULT_TX_EXPIRY_DELTA` (40), ZIP 325 metadata keys.
 
+## Version .30: `.3` plus NU8 only (ZC-4068)
+
+`3.0.0-nu7-zchat.30` is `.3` (tag `v3.0.0-nu7-zchat.3`, a99a745e) with NU8 added and nothing else: the fee rule
+(ZIP 2009), arti 0.48 and the other changes of `.4` to `.7` are not in it. It exists so that an app pinned to `.3`
+can follow NU8 with no other change. The number is `.30`, not `.3.1`, because apps read the SDK build number with
+`-nu7-zchat\.(\d+)$` and `publish_central.sh` accepts only `3.0.0-nu7-zchat.<n>`.
+
+- **NU8** (ZIP 280): consensus branch `0x42e13092`, testnet activation at height 4,726,000 and mainnet activation at
+  height 3,685,000. From NU8 the transaction builder refuses a transaction that moves value into the Sapling pool
+  (ZIP 219: Sapling value balance below zero), on both build paths, with `Error::SaplingPoolDeposit`. At NU8, v5 and
+  v6 transactions are valid and v4 and v7 are not; the suggested version is v6, as at NU7, and the Orchard rules are
+  those of NU7.
+- **Vendored crates**: `zcash_protocol` 0.11.0, `zcash_primitives` 0.31.0 and `pczt` 0.10.0 are built from
+  `backend-lib/vendor/` through `[patch.crates-io]`; each is its crates.io release plus one NU8 patch in
+  `patches/` (`vendored.txt`, `VENDORED-SHA256SUMS`). `check_vendored.sh` proves release bytes + patch = vendor
+  folder, and `build_so.sh` runs it before cargo; `verify_so.sh` requires the vendored paths in the library
+  (`so_sources.py`), the `...Nu7Nu8` name table, the NU7-NU8 branch-id table and the NU8 heights (`so_constants.py`).
+  The NU8 values are taken from the upstream releases zcash_protocol 0.12.0 and zcash_primitives 0.32.0
+  (MIT/Apache-2.0); the code is the `.7` patch without its fee-rule part.
+- **Regtest** (`LocalNetwork`): the NU8 height is `None`. Upstream 0.12.0 made `LocalNetwork`'s fields private and
+  added an NU8 field; this build keeps the 0.11.0 struct with its public fields, so nothing that builds one breaks.
+- **Tests**: `backend-lib/src/main/rust/nu8_tests.rs` (13 tests; the amounts follow the builder's fee, here ZIP 317)
+  and `branch_ids_around_nu7`, which now ends the NU7 epoch at the NU8 heights.
+
 ## Rebuild
 
 Needs Linux x86_64, rustup, JDK 17, the Android SDK with NDK 27.0.12077973 (`ANDROID_HOME`), Python 3 and network

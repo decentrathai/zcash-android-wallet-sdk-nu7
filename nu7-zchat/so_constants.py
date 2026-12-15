@@ -10,7 +10,10 @@ Reads two facts from the bytes of each library (stripped or not; arm64-v8a, arme
     an x86 immediate (four little-endian bytes), as an AArch64 MOVZ/MOVK pair, or as a Thumb-2 MOVW/MOVT pair.
 
 The libraries of SDK 3.0.0 have neither (0 hits for both in all four ABIs), so a hit is not an accident of the
-surrounding data. Mainnet has no NU7 height in this build; when one is set, add it to HEIGHTS.
+surrounding data. The mainnet NU7 height (3,543,405) is checked the same way.
+
+From .30 (ZC-4068) also NU8's: the table continues NU7 (0x77190ad9) with NU8 (0x42e13092, ZIP 280), and the NU8
+heights 4,726,000 (testnet) and 3,685,000 (mainnet) are checked like the NU7 heights.
 
 Prints one line per fact and library; exit 1 if a fact is missing.
 """
@@ -19,7 +22,13 @@ import sys
 
 NU6_3_BRANCH_ID = 0x37A5165B
 NU7_BRANCH_ID = 0x77190AD9
-HEIGHTS = {"testnet NU7 height 4465026": 4_465_026, "mainnet NU7 height 3543405": 3_543_405}
+NU8_BRANCH_ID = 0x42E13092  # ZIP 280 (.30, ZC-4068)
+HEIGHTS = {
+    "testnet NU7 height 4465026": 4_465_026,
+    "mainnet NU7 height 3543405": 3_543_405,
+    "testnet NU8 height 4726000": 4_726_000,
+    "mainnet NU8 height 3685000": 3_685_000,
+}
 MACHINES = {183: "aarch64", 40: "arm", 3: "x86", 62: "x86_64"}
 WINDOW = 3  # the second instruction of a pair follows within this many instructions
 
@@ -84,12 +93,15 @@ def main(paths):
         tables = data.count(u32(NU6_3_BRANCH_ID) + u32(NU7_BRANCH_ID))
         print(f"{path}: {machine}; branch-id tables ...37a5165b,77190ad9 (NU6.3, NU7): {tables}")
         failed |= tables == 0
+        nu8_tables = data.count(u32(NU7_BRANCH_ID) + u32(NU8_BRANCH_ID))
+        print(f"{path}: {machine}; branch-id tables ...77190ad9,42e13092 (NU7, NU8): {nu8_tables}")
+        failed |= nu8_tables == 0
         for name, height in HEIGHTS.items():
             plain, pairs = height_sites(data, machine, height)
             print(f"{path}: {name}: {plain} as data or immediate bytes, {pairs} as instruction pairs")
             failed |= plain + pairs == 0
     if failed:
-        print("FAIL: an NU7 constant is missing")
+        print("FAIL: an NU7 or NU8 constant is missing")
     return 1 if failed else 0
 
 

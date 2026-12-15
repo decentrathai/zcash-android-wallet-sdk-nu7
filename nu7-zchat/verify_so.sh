@@ -21,6 +21,10 @@ import sys; b=open(sys.argv[1],"rb").read()
 print(b.count(b"Nu6_2Nu6_3"), b.count(b"Nu6_2Nu6_3Nu7"))' "$SO")
 echo "upgrade-name tables: $tables, of which end ...Nu6_3Nu7: $with_nu7"
 [ "$with_nu7" -ge 1 ] || { echo "FAIL: no network-upgrade table lists Nu7"; fail=1; }
+# ZC-4068 (.30): the table must continue with Nu8 (ZIP 280).
+with_nu8=$(python3 -c 'import sys; print(open(sys.argv[1],"rb").read().count(b"Nu6_3Nu7Nu8"))' "$SO")
+echo "upgrade-name tables ending ...Nu6_3Nu7Nu8: $with_nu8"
+[ "$with_nu8" -ge 1 ] || { echo "FAIL: no network-upgrade table lists Nu8"; fail=1; }
 # The numbers behind the name: consensus branch id 0x77190ad9 and the activation heights 4,465,026 (testnet) and 3,543,405 (mainnet).
 constants=$(python3 "$HERE/so_constants.py" "$SO") || fail=1
 while IFS= read -r line; do echo "${line#"$SO: "}"; done <<<"$constants"
