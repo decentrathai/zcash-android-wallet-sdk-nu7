@@ -450,6 +450,19 @@ class SoSourcesTest(unittest.TestCase):
         r = self.run_on(*paths)
         self.assertEqual(r.returncode, 1, r.stdout)
 
+    def test_paths_relative_to_backend_lib_pass(self):
+        # ZC-4068 (.7): rustc keeps a crate's panic paths relative to backend-lib (the cargo directory, which the
+        # /sdk remap does not touch) when the code is instantiated there: "vendor/zcash_protocol-0.11.0/src/memo.rs"
+        # right after a NUL. That is the vendored copy too.
+        paths = [f"vendor/{n}-{v}/src/lib.rs" for n, v in self.vendored()]
+        r = self.run_on(*paths)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_a_relative_path_inside_another_path_does_not_count(self):
+        (name, version), *_ = self.vendored()
+        r = self.run_on(f"/elsewhere/vendor/{name}-{version}/src/lib.rs")
+        self.assertEqual(r.returncode, 1, r.stdout)
+
     def test_a_missing_vendored_crate_fails(self):
         r = self.run_on("/cargo/registry/src/index.crates.io-1949cf8c6b5b557f/zcash_keys-0.17.0/src/lib.rs")
         self.assertEqual(r.returncode, 1, r.stdout)

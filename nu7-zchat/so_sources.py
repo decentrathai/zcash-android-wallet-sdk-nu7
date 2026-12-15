@@ -33,7 +33,9 @@ def main(paths):
     for path in paths:
         data = pathlib.Path(path).read_bytes()
         for name, version in crates:
-            ours = len(re.findall(rb"/sdk/backend-lib/vendor/" + re.escape(f"{name}-{version}/".encode()), data))
+            # /sdk/backend-lib/vendor/... (remapped absolute path) or vendor/... right after a NUL (a path rustc kept
+            # relative to backend-lib, the cargo directory; ZC-4068: zcash_protocol in .7).
+            ours = len(re.findall(rb"(?:/sdk/backend-lib/|\x00)vendor/" + re.escape(f"{name}-{version}/".encode()), data))
             registry = len(re.findall(rb"/cargo/registry/src/[^/\x00]+/" + re.escape(name.encode()) + rb"-[0-9]", data))
             ok = ours > 0 and registry == 0
             print(f"{path}: {name} {version}: {ours} vendored source paths, {registry} registry paths"
