@@ -188,6 +188,9 @@ by accident.
   - `zcash_protocol`: `NetworkUpgrade::Nu8`, `BranchId::Nu8` (`0x42E13092`, both directions), the two heights,
     `UPGRADES_IN_ORDER`, and every exhaustive match (`has_sprout` false; Sapling, Orchard true; Orchard revision V3).
     `LocalNetwork` gets no new field (crates build it with struct literals): NU8 never activates on a local network.
+    This is a decision, not an omission: ZChat runs only on mainnet and testnet, the local network is used only by
+    the crates' own test fixtures, and a new field would break every `LocalNetwork { .. }` literal in
+    `zcash_client_backend` and `zcash_client_sqlite` (both unvendored). Upstream 0.12.0 made the fields private (with an `nu8` field) for that reason, an API change this tree cannot take.
   - `zcash_primitives` (patch `zcash_primitives-0.31.0-zip2009-nu8.patch`, the `.4` fee patch plus this): NU8
     suggests v6; v5 and v6 are valid, v4 is not; the default expiry delta stays 120 blocks; Ironwood stays allowed.
     ZIP 219 (Sapling withdrawal-only from NU8): the builder refuses a transaction whose Sapling outputs exceed its
@@ -201,8 +204,17 @@ by accident.
 - Tests: `backend-lib/src/main/rust/nu8_tests.rs` (6: branch at H-1/H/H+1 on both networks and through
   `parse_network`; the branch ID parses; heights; a v6 transaction built and signed through the PCZT roles at H and
   H+1 carries `0x42E13092`, expires 120 blocks later and reads back, at H-1 NU7; a transaction with NU8 in its header
-  reads; a Sapling deposit is refused from H). `verify_so.sh`/`so_constants.py` also require the NU7-NU8 branch-ID
-  table, the `Nu6_3Nu7Nu8` name table and both NU8 heights.
+  reads; a Sapling deposit is refused from H), RED at b6d9653c; and 7 added after the Fable and GPT reviews: ZIP 219
+  through `Builder::build` (mock provers) and `build_for_pczt` on both networks at H-1/H/H+1 (negative balance
+  refused from H, zero and positive always build); Ironwood at H on both paths; a shielded build at H reads back and
+  Orchard keeps the NU7 rule (no output to another address); an Orchard spend into Ironwood and a transparent-only
+  build at H on both networks; the PCZT Updater sets Orchard and Ironwood anchors at H and refuses a conflicting one;
+  v5 and v6 are valid at NU8 (a v5 built at H reads back), v4 is refused and a v7 header does not parse; and
+  `nu8_digest_fixture`, whose output the separate `digestcheck` crate (ZChat evidence, upstream `zcash_primitives`
+  0.32.0) reads: the txid and the ZIP 244 authorizing-data digest of NU8 v5 and v6 transactions (transparent and
+  Ironwood) and of the same bytes with the NU7 branch are equal in the fork and upstream (6/6), and the NU7 header
+  changes the txid. `verify_so.sh`/`so_constants.py` also require the NU7-NU8 branch-ID table, the `Nu6_3Nu7Nu8`
+  name table and both NU8 heights.
 
 ## Rebuild
 
@@ -226,8 +238,9 @@ nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.7 /path/to/maven-repo nu7-zchat/out
   `-Wl,-z,max-page-size=16384`) and adds `--locked`, source-path remapping and a fixed `SOURCE_DATE_EPOCH` (the time
   of the last commit that touches `backend-lib`).
 - `verify_so.sh` checks one library, before or after stripping: 16 KB alignment of every LOAD segment; the
-  network-upgrade name tables list `Nu7`; the consensus branch-id table continues with `0x77190ad9` and the testnet
-  and mainnet NU7 heights and the mainnet fee-reduction height are compiled in (`so_constants.py`); the vendored
+  network-upgrade name tables list `Nu7` and, from `.7`, `Nu8` (`Nu6_3Nu7Nu8`); the consensus branch-id table
+  continues with `0x77190ad9` and, from `.7`, `0x42e13092`; the testnet and mainnet NU7 and (from `.7`) NU8 heights
+  and the mainnet fee-reduction height are compiled in (`so_constants.py`); the vendored
   crates are compiled from `backend-lib/vendor` (`so_sources.py`); the wallet crates are exactly the stable releases
   named above (any `-pre`, `-rc`, `-alpha` or `-beta` crate fails); no path of the
   build machine; `RustUnifiedEncoding.toRevision0` and `RustFeeRule.setLegacyFeeOverride`/`conventionalFee` are exported. The libraries of the official 3.0.0 AAR fail it.
@@ -237,7 +250,10 @@ nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.7 /path/to/maven-repo nu7-zchat/out
   `SHA256SUMS-<version>` and `BUILD-INFO-<version>.txt` beside the artifacts. No javadoc jars: Dokka writes the
   sections of `deprecated.html` in an order that changes from run to run, so those jars and the `.module` files
   that record their hashes would differ between two builds of one commit.
-- Compare your outputs with `EXPECTED-SHA256SUMS` (it holds `.1` to `.5`; `.5` (built from 1712a881) was built from a clean clone and
+- Compare your outputs with `EXPECTED-SHA256SUMS` (it holds `.1` to `.7`; `.7` (built from 147c9be0 on the second
+  PC) has libraries identical to the laptop build of the same commit, and the second clean build of the commit that
+  records it gave the same four libraries and the sixteen files `publish_central.sh --dry-run` checks; `.6` was built
+  the same way; `.5` (built from 1712a881) was built from a clean clone and
   checked against a second clean clone's build; `.4`'s libraries came out identical from two
   clean clones and its sixteen files identical on two PCs; `.3` was built twice from two clean
   clones under the `io.github.decentrathai` group, since the group is part of every `.pom` and `.module`). What was
