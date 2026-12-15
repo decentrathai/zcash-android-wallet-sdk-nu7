@@ -249,3 +249,8 @@ zcash_primitives = { path = "vendor/zcash_primitives-0.31.0" }
 # ZC-3023 (owner W-291): arti-client 0.48 (TROVE-2026-047, bandwidth-weights fix); the patch changes only
 # the arti-client, tor-rtcompat and fs-mistrust version lines of the release's Cargo.toml.
 zcash_client_backend = { path = "vendor/zcash_client_backend-0.25.0" }
+# ZC-4068 (.7): NU8 (ZIP 280, branch 0x42E13092, mainnet 3,685,000, testnet 4,726,000). The 0.12.0/0.32.0/0.11
+# releases that know NU8 break the API this tree is written against, so 0.11.0 and pczt 0.10.0 are vendored and
+# patched with only the NU8 values and match arms (taken from the MIT/Apache upstream 0.12.0 / 0.32.0).
+zcash_protocol = { path = "vendor/zcash_protocol-0.11.0" }
+pczt = { path = "vendor/pczt-0.10.0" }

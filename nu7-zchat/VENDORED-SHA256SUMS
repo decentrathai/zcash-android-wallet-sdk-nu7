@@ -1,2 +1,4 @@
 50ad9ffda3d83c35e401b2f914980762f201ab40525cb0aab67b8d91e180e7df  zcash_primitives-0.31.0.crate
 27228f279facfd6b9dd015cea88538020c30f87c8a4aa59e8ed85808d81febb5  zcash_client_backend-0.25.0.crate
+266da226b6be42545b9fc299f1def9f5e525764845b8afa874f167155de943ba  zcash_protocol-0.11.0.crate
+c6b48fdfdc5c6b58a00514f9b2504fae98f7cde9f741f3477264b411cd69134d  pczt-0.10.0.crate

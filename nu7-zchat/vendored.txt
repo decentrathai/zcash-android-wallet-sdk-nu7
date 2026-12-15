@@ -3,3 +3,5 @@
 # a99a745e) is in VENDORED-SHA256SUMS. Checked by nu7-zchat/check_vendored.sh: release bytes + this patch.
 zcash_primitives 0.31.0 nu7-zchat/patches/zcash_primitives-0.31.0-zip2009.patch
 zcash_client_backend 0.25.0 nu7-zchat/patches/zcash_client_backend-0.25.0-arti-0.48.patch
+zcash_protocol 0.11.0 -
+pczt 0.10.0 -
