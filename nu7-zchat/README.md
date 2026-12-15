@@ -293,9 +293,9 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 
 ## Tests
 
-- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 107 pass in six binaries, 14 are ignored
-  (the live-wallet migration tests, which need a real wallet database). The ZIP 2009 tests are
-  `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
+- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 120 pass in six binaries (at 4c2b9a70, two
+  runs on PC2), 14 are ignored (the live-wallet migration tests, which need a real wallet database). The ZIP 2009
+  tests are `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
   -D warnings -A deprecated` passes (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
   `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`, but clippy reports
   three of its paths as unreachable, so those three are not guarded (ZC-3675).
