@@ -75,6 +75,13 @@ can follow NU8 with no other change. The number is `.30`, not `.3.1`, because ap
 - **Fees**: the fee rule stays `.3`'s ZIP 317 rule, 5,000 zatoshis per logical action (at least two), before and
   after NU8. The conventional fee on mainnet has been 1,000 zatoshis per action (ZIP 2009) since height 3,590,000;
   `.4` to `.7` carry that rule, `.30` does not. ZIP 317 revision 3 is not applied either.
+- **Publishing** (ZC-4084): `publish_central.sh` is the `.7` script (ZC-3081). It uploads the sixteen `build_aar.sh`
+  files exactly as recorded in `EXPECTED-SHA256SUMS` (checked before anything is signed), plus the four javadoc jars
+  Maven Central asks for, as one unreleased Portal deployment; `--dry-run` does everything except the upload, with a
+  throwaway signing key. Credentials: `ZCHAT_CENTRAL_USERNAME`, `ZCHAT_CENTRAL_PASSWORD`,
+  `ZCHAT_CENTRAL_SIGNING_KEY` (base64 of the ASCII-armored key, one line), `ZCHAT_CENTRAL_SIGNING_KEY_PASSWORD`. The
+  Gradle build refuses its own Maven Central tasks, whose `.module` files would record the javadoc jars and so differ
+  from the pinned ones. Tests: `python3 -m unittest discover -s nu7-zchat/tests`.
 - **Not in .30**: v7 transactions (ZIP 248) are not read; a v7 header does not parse (ZC-4071). The library exports
   the JNI functions of `.3` only (`verify_so.sh` counts them and fails on the `.4` to `.7` additions: the
   `RustFeeRule` functions, the three `TorWalletClient` stream functions, `queueUnreadTransactions` and

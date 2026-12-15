@@ -74,6 +74,17 @@ extensions.getByType<MavenPublishBaseExtension>().apply {
     // signAllPublications()
 }
 
+// ZChat fork (ZC-3081, Fable nit of f540e6a9): Maven Central gets only what nu7-zchat/publish_central.sh uploads (the
+// two-build files unchanged). The plugin's Central tasks would rebuild the .module files with the javadoc jars, so
+// they are refused before anything runs.
+project.gradle.taskGraph.whenReady {
+    if (allTasks.any { it.name.contains("MavenCentral") }) {
+        throw GradleException(
+            "This fork publishes to Maven Central only with nu7-zchat/publish_central.sh, not with Gradle tasks"
+        )
+    }
+}
+
 plugins.apply("org.gradle.signing")
 plugins.withId("org.gradle.signing") {
     project.the<SigningExtension>().apply {
