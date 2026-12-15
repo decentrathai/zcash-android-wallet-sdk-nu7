@@ -53,7 +53,7 @@ by accident.
 ## Changes in .4
 
 - **ZIP 2009 fee (ZC-2629)**: `zcash_primitives` 0.31.0 is vendored byte for byte under `backend-lib/vendor/`
-  and patched (`patches/zcash_primitives-0.31.0-zip2009.patch`): `zip317::FeeRule::standard()` charges 1,000
+  and patched (`patches/zcash_primitives-0.31.0-zip2009-nu8.patch`): `zip317::FeeRule::standard()` charges 1,000
   zatoshis per logical action (2,000 at least) from height 3,590,000 on mainnet and 4,465,026 on testnet (never on
   regtest), 5,000 below. `marginal_fee()`, `MARGINAL_FEE` and `MINIMUM_FEE` stay 5,000 / 10,000, so dust and
   uneconomic-input thresholds do not move. Change of 1 to 5,000 zatoshis is refused (the change dust threshold is

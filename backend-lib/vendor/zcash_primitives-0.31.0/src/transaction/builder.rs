@@ -87,6 +87,7 @@ pub fn default_tx_expiry_delta(consensus_branch_id: BranchId) -> u32 {
         | BranchId::Nu6_2
         | BranchId::Nu6_3 => BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
         BranchId::Nu7 => NU7_DEFAULT_TX_EXPIRY_DELTA,
+        BranchId::Nu8 => NU7_DEFAULT_TX_EXPIRY_DELTA,
         #[cfg(zcash_unstable = "nutachyon")]
         BranchId::NuTachyon => NU7_DEFAULT_TX_EXPIRY_DELTA,
     }
@@ -145,6 +146,14 @@ pub enum Error<FE> {
     /// The builder was constructed without support for the Sapling pool, but a Sapling
     /// spend or output was added.
     SaplingBuilderNotAvailable,
+    /// The Sapling outputs are worth more than the Sapling spends, which would add value
+    /// to the Sapling pool. [ZIP 219] forbids this from NU8 activation onward.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    SaplingPoolDeposit {
+        /// The Sapling value balance (spends minus outputs), which is negative.
+        value_balance: ZatBalance,
+    },
     /// The builder was constructed with a target height before NU5 activation, but an Orchard
     /// spend or output was added.
     OrchardBuilderNotAvailable,
@@ -203,6 +212,11 @@ impl<FE: fmt::Display> fmt::Display for Error<FE> {
             Error::SaplingBuilderNotAvailable => write!(
                 f,
                 "Cannot create Sapling transactions without a Sapling anchor"
+            ),
+            Error::SaplingPoolDeposit { value_balance } => write!(
+                f,
+                "Sapling outputs exceed Sapling spends by {} zatoshis; ZIP 219 forbids adding value to the Sapling pool from NU8",
+                -i64::from(*value_balance)
             ),
             Error::OrchardBuilderNotAvailable => write!(
                 f,
@@ -967,6 +981,7 @@ impl<P, U> Builder<P, U> {
             let ironwood_branch = match self.consensus_branch_id {
                 BranchId::Nu6_3 => true,
                 BranchId::Nu7 => true,
+                BranchId::Nu8 => true,
                 #[cfg(zcash_unstable = "nutachyon")]
                 BranchId::NuTachyon => true,
                 _ => false,
@@ -1332,6 +1347,31 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
             .map_err(Error::TransparentBuild)
     }
 
+    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
+    /// the target height.
+    ///
+    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
+    /// nonnegative from NU8 activation onward, in every transaction version.
+    ///
+    /// [ZIP 219]: https://zips.z.cash/zip-0219
+    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>> {
+        let value_balance = self
+            .sapling_builder
+            .as_ref()
+            .map_or_else(ZatBalance::zero, |builder| {
+                builder.value_balance::<ZatBalance>()
+            });
+        if value_balance < ZatBalance::zero()
+            && self
+                .params
+                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
+        {
+            Err(Error::SaplingPoolDeposit { value_balance })
+        } else {
+            Ok(())
+        }
+    }
+
     /// Returns the sum of the transparent, Sapling, Orchard, Ironwood, and any
     /// experimental ZIP 233 value balances.
     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
@@ -1545,6 +1585,7 @@ impl<P: consensus::Parameters, U: sapling::builder::ProverProgress> Builder<P, U
     {
         self.check_version_compatibility::<FE>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FE>()?;
+        self.check_sapling_pool_deposit::<FE>()?;
 
         //
         // Consistency checks
@@ -1792,6 +1833,7 @@ impl<P: consensus::Parameters, U> Builder<P, U> {
         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
         self.check_coinbase_expiry_height::<FR::Error>()?;
+        self.check_sapling_pool_deposit::<FR::Error>()?;
 
         //
         // Consistency checks

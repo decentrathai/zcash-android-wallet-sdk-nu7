@@ -1,8 +1,101 @@
-diff --git a/src/transaction/fees/zip317.rs b/src/transaction/fees/zip317.rs
-index 5a940d90..cbc9d40a 100644
---- a/src/transaction/fees/zip317.rs
-+++ b/src/transaction/fees/zip317.rs
-@@ -7,7 +7,7 @@ use core::cmp::max;
+diff -ruN a/src/transaction/builder.rs b/src/transaction/builder.rs
+--- a/src/transaction/builder.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/transaction/builder.rs	2026-12-15 19:39:43.241524917 +0100
+@@ -87,6 +87,7 @@
+         | BranchId::Nu6_2
+         | BranchId::Nu6_3 => BLOSSOM_DEFAULT_TX_EXPIRY_DELTA,
+         BranchId::Nu7 => NU7_DEFAULT_TX_EXPIRY_DELTA,
++        BranchId::Nu8 => NU7_DEFAULT_TX_EXPIRY_DELTA,
+         #[cfg(zcash_unstable = "nutachyon")]
+         BranchId::NuTachyon => NU7_DEFAULT_TX_EXPIRY_DELTA,
+     }
+@@ -145,6 +146,14 @@
+     /// The builder was constructed without support for the Sapling pool, but a Sapling
+     /// spend or output was added.
+     SaplingBuilderNotAvailable,
++    /// The Sapling outputs are worth more than the Sapling spends, which would add value
++    /// to the Sapling pool. [ZIP 219] forbids this from NU8 activation onward.
++    ///
++    /// [ZIP 219]: https://zips.z.cash/zip-0219
++    SaplingPoolDeposit {
++        /// The Sapling value balance (spends minus outputs), which is negative.
++        value_balance: ZatBalance,
++    },
+     /// The builder was constructed with a target height before NU5 activation, but an Orchard
+     /// spend or output was added.
+     OrchardBuilderNotAvailable,
+@@ -204,6 +213,11 @@
+                 f,
+                 "Cannot create Sapling transactions without a Sapling anchor"
+             ),
++            Error::SaplingPoolDeposit { value_balance } => write!(
++                f,
++                "Sapling outputs exceed Sapling spends by {} zatoshis; ZIP 219 forbids adding value to the Sapling pool from NU8",
++                -i64::from(*value_balance)
++            ),
+             Error::OrchardBuilderNotAvailable => write!(
+                 f,
+                 "Cannot create Orchard transactions without an Orchard anchor, or before NU5 activation"
+@@ -967,6 +981,7 @@
+             let ironwood_branch = match self.consensus_branch_id {
+                 BranchId::Nu6_3 => true,
+                 BranchId::Nu7 => true,
++                BranchId::Nu8 => true,
+                 #[cfg(zcash_unstable = "nutachyon")]
+                 BranchId::NuTachyon => true,
+                 _ => false,
+@@ -1332,6 +1347,31 @@
+             .map_err(Error::TransparentBuild)
+     }
+ 
++    /// Refuses Sapling outputs worth more than the Sapling spends when NU8 is active at
++    /// the target height.
++    ///
++    /// [ZIP 219] requires `vSaplingPoolBalance`, the Sapling spends minus outputs, to be
++    /// nonnegative from NU8 activation onward, in every transaction version.
++    ///
++    /// [ZIP 219]: https://zips.z.cash/zip-0219
++    fn check_sapling_pool_deposit<FE>(&self) -> Result<(), Error<FE>> {
++        let value_balance = self
++            .sapling_builder
++            .as_ref()
++            .map_or_else(ZatBalance::zero, |builder| {
++                builder.value_balance::<ZatBalance>()
++            });
++        if value_balance < ZatBalance::zero()
++            && self
++                .params
++                .is_nu_active(consensus::NetworkUpgrade::Nu8, self.target_height)
++        {
++            Err(Error::SaplingPoolDeposit { value_balance })
++        } else {
++            Ok(())
++        }
++    }
++
+     /// Returns the sum of the transparent, Sapling, Orchard, Ironwood, and any
+     /// experimental ZIP 233 value balances.
+     fn value_balance(&self) -> Result<ZatBalance, BalanceError> {
+@@ -1545,6 +1585,7 @@
+     {
+         self.check_version_compatibility::<FE>(self.tx_version)?;
+         self.check_coinbase_expiry_height::<FE>()?;
++        self.check_sapling_pool_deposit::<FE>()?;
+ 
+         //
+         // Consistency checks
+@@ -1792,6 +1833,7 @@
+         let fee = self.get_fee(fee_rule).map_err(Error::Fee)?;
+         self.check_version_compatibility::<FR::Error>(self.tx_version)?;
+         self.check_coinbase_expiry_height::<FR::Error>()?;
++        self.check_sapling_pool_deposit::<FR::Error>()?;
+ 
+         //
+         // Consistency checks
+diff -ruN a/src/transaction/fees/zip317.rs b/src/transaction/fees/zip317.rs
+--- a/src/transaction/fees/zip317.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/transaction/fees/zip317.rs	2026-12-15 19:39:43.245596851 +0100
+@@ -7,7 +7,7 @@
  
  use ::transparent::bundle::OutPoint;
  use zcash_protocol::{
@@ -11,7 +104,7 @@ index 5a940d90..cbc9d40a 100644
      value::{BalanceError, Zatoshis},
  };
  
-@@ -18,6 +18,86 @@ use crate::transaction::fees::transparent;
+@@ -18,6 +18,86 @@
  /// [ZIP 317]: https//zips.z.cash/zip-0317
  pub const MARGINAL_FEE: Zatoshis = Zatoshis::const_from_u64(5_000);
  
@@ -98,7 +191,7 @@ index 5a940d90..cbc9d40a 100644
  /// The minimum number of logical actions that must be paid according to [ZIP 317].
  ///
  /// [ZIP 317]: https//zips.z.cash/zip-0317
-@@ -69,6 +149,10 @@ pub const MINIMUM_FEE: Zatoshis = Zatoshis::const_from_u64(10_000);
+@@ -69,6 +149,10 @@
  #[derive(Clone, Debug)]
  pub struct FeeRule {
      marginal_fee: Zatoshis,
@@ -109,7 +202,7 @@ index 5a940d90..cbc9d40a 100644
      grace_actions: usize,
      p2pkh_standard_input_size: usize,
      p2pkh_standard_output_size: usize,
-@@ -77,10 +161,15 @@ pub struct FeeRule {
+@@ -77,10 +161,15 @@
  impl FeeRule {
      /// Construct a new FeeRule using the standard [ZIP 317] constants.
      ///
@@ -125,7 +218,7 @@ index 5a940d90..cbc9d40a 100644
              grace_actions: GRACE_ACTIONS,
              p2pkh_standard_input_size: P2PKH_STANDARD_INPUT_SIZE,
              p2pkh_standard_output_size: P2PKH_STANDARD_OUTPUT_SIZE,
-@@ -111,6 +200,7 @@ impl FeeRule {
+@@ -111,6 +200,7 @@
          } else {
              Some(Self {
                  marginal_fee,
@@ -133,7 +226,7 @@ index 5a940d90..cbc9d40a 100644
                  grace_actions,
                  p2pkh_standard_input_size,
                  p2pkh_standard_output_size,
-@@ -171,8 +261,8 @@ impl super::FeeRule for FeeRule {
+@@ -171,8 +261,8 @@
  
      fn fee_required<P: consensus::Parameters>(
          &self,
@@ -144,7 +237,7 @@ index 5a940d90..cbc9d40a 100644
          transparent_input_sizes: impl IntoIterator<Item = transparent::InputSize>,
          transparent_output_sizes: impl IntoIterator<Item = usize>,
          sapling_input_count: usize,
-@@ -208,7 +298,18 @@ impl super::FeeRule for FeeRule {
+@@ -208,7 +298,18 @@
              + orchard_action_count
              + ironwood_action_count;
  
@@ -164,3 +257,46 @@ index 5a940d90..cbc9d40a 100644
              .ok_or_else(|| BalanceError::Overflow.into())
      }
  }
+diff -ruN a/src/transaction/mod.rs b/src/transaction/mod.rs
+--- a/src/transaction/mod.rs	2006-07-24 03:21:28.000000000 +0200
++++ b/src/transaction/mod.rs	2026-12-15 19:39:43.245596851 +0100
+@@ -225,6 +225,7 @@
+             BranchId::Nu6_2 => TxVersion::V5,
+             BranchId::Nu6_3 => TxVersion::V6,
+             BranchId::Nu7 => TxVersion::V6,
++            BranchId::Nu8 => TxVersion::V6,
+             #[cfg(zcash_unstable = "nutachyon")]
+             BranchId::NuTachyon => TxVersion::V7,
+         }
+@@ -243,6 +244,7 @@
+                 Sapling | Blossom | Heartwood | Canopy | Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
+                 Nu6_3 => true,
+                 Nu7 => false, // ZIP 2003
++                Nu8 => false,
+                 #[cfg(zcash_unstable = "nutachyon")]
+                 NuTachyon => false,
+             },
+@@ -251,6 +253,7 @@
+                 Nu5 | Nu6 | Nu6_1 | Nu6_2 => true,
+                 Nu6_3 => true,
+                 Nu7 => true,
++                Nu8 => true,
+                 #[cfg(zcash_unstable = "nutachyon")]
+                 NuTachyon => true,
+             },
+@@ -259,6 +262,7 @@
+                 | Nu6_1 | Nu6_2 => false,
+                 Nu6_3 => true, // Ironwood / NU6.3
+                 Nu7 => true,   // NU7 retains the existing v6 transaction format.
++                Nu8 => true,   // NU8 (ZIP 280) keeps v6; v7 (ZIP 248) is not supported here.
+                 #[cfg(zcash_unstable = "nutachyon")]
+                 NuTachyon => true,
+             },
+@@ -1512,6 +1516,7 @@
+             BranchId::Nu6_2 => Just(TxVersion::V5).boxed(),
+             BranchId::Nu6_3 => Just(TxVersion::V6).boxed(),
+             BranchId::Nu7 => Just(TxVersion::V6).boxed(),
++            BranchId::Nu8 => Just(TxVersion::V6).boxed(),
+             #[cfg(zcash_unstable = "nutachyon")]
+             BranchId::NuTachyon => Just(TxVersion::V7).boxed(),
+         }

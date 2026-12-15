@@ -74,6 +74,9 @@ impl Parameters for LocalNetwork {
             NetworkUpgrade::Nu6_2 => self.nu6_2,
             NetworkUpgrade::Nu6_3 => self.nu6_3,
             NetworkUpgrade::Nu7 => self.nu7,
+            // ZChat .7 (ZC-4068): NU8 is added without a `LocalNetwork` field, so that crates which
+            // build `LocalNetwork` literals still compile; NU8 never activates on a local network.
+            NetworkUpgrade::Nu8 => None,
             #[cfg(zcash_unstable = "nutachyon")]
             NetworkUpgrade::NuTachyon => self.nu_tachyon,
         }

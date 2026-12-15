@@ -325,7 +325,17 @@ class SoConstantsTest(unittest.TestCase):
 
     def nu7(self):
         u32 = lambda v: struct.pack("<I", v)  # noqa: E731
-        return [u32(0x37A5165B) + u32(0x77190AD9), u32(4_465_026), u32(3_543_405)]
+        return [u32(0x37A5165B) + u32(0x77190AD9) + u32(0x42E13092), u32(4_465_026), u32(3_543_405),
+                u32(4_726_000), u32(3_685_000)]
+
+    def test_nu8_is_required(self):
+        # ZC-4068: a .7 library without NU8 (ZIP 280) is the .6 library: refused.
+        u32 = lambda v: struct.pack("<I", v)  # noqa: E731
+        r = self.run_on(fake_elf(62, u32(0x37A5165B) + u32(0x77190AD9), u32(4_465_026), u32(3_543_405),
+                                 u32(3_590_000)))
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("(NU7, NU8): 0", r.stdout)
+        self.assertIn("testnet NU8 height 4726000: 0", r.stdout)
 
     def test_the_mainnet_fee_reduction_height_is_required(self):
         r = self.run_on(fake_elf(62, *self.nu7()))
