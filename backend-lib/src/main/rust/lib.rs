@@ -120,6 +120,8 @@ mod migration_send_max;
 mod r0;
 mod rng;
 #[cfg(test)]
+mod nu8_tests;
+#[cfg(test)]
 mod test_vectors;
 mod tor;
 mod utils;
@@ -4877,11 +4879,13 @@ mod tests {
         };
         assert_eq!(branch(0, 4_465_025), NU6_3);
         assert_eq!(branch(0, 4_465_026), NU7);
-        assert_eq!(branch(0, 5_000_000), NU7);
+        // ZC-4068: the NU7 epoch ends at NU8 (testnet 4,726,000; nu8_tests.rs).
+        assert_eq!(branch(0, 4_725_999), NU7);
         // Mainnet NU7 at 3,543,405 (ZIP 259; zcash_protocol 0.11.0), live since 6 Nov 2026.
         assert_eq!(branch(1, 3_543_404), NU6_3);
         assert_eq!(branch(1, 3_543_405), NU7);
-        assert_eq!(branch(1, 10_000_000), NU7);
+        // ZC-4068: the NU7 epoch ends at NU8 (mainnet 3,685,000; nu8_tests.rs).
+        assert_eq!(branch(1, 3_684_999), NU7);
         assert_eq!(
             TestNetwork.activation_height(NetworkUpgrade::Nu7),
             Some(BlockHeight::from(4_465_026))
