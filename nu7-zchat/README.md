@@ -1,13 +1,13 @@
 # NU7 build of the Zcash Android SDK 3.0.0 (ZChat)
 
-This branch (`publish/nu7-zchat-6`, built on `publish/nu7-zchat-5`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
+This branch (`publish/nu7-zchat-7`, built on `publish/nu7-zchat-6`) is the [Zcash Android wallet SDK](https://github.com/zcash/zcash-android-wallet-sdk)
 v3.0.0 (MIT) with its native library rebuilt against the NU7 releases of librustzcash and one small Kotlin change
 that goes with it. It is built and used by ZChat. It is **not** an Electric Coin Co. or ZODL release; if the official
 SDK ships NU7 support in time, ZChat moves to it.
 
-Version `3.0.0-nu7-zchat.6` is built from this branch (`.5` from `publish/nu7-zchat-5`, `.4` from `publish/nu7-zchat-4`,
-`.3` from `publish/nu7-zchat-3`; what `.4`, `.5` and `.6` add is listed under "Changes in .4", "Changes in .5" and
-"Changes in .6" below): `zcash-android-backend`, `zcash-android-sdk`,
+Version `3.0.0-nu7-zchat.7` is built from this branch (`.6` from `publish/nu7-zchat-6`, `.5` from `publish/nu7-zchat-5`, `.4` from `publish/nu7-zchat-4`,
+`.3` from `publish/nu7-zchat-3`; what `.4` to `.7` add is listed under "Changes in .4" to
+"Changes in .7" below): `zcash-android-backend`, `zcash-android-sdk`,
 `zcash-android-sdk-incubator` and `lightwallet-client`, each as `.aar`, `.pom`, `.module` and `-sources.jar`. An app
 changes the SDK version and adds the repository that holds these files; no app code changes. (Version `.1` was the
 official 3.0.0 AARs with only the native libraries replaced; `package_aar.py` built it and stays here for that.
@@ -176,6 +176,34 @@ by accident.
   sweep and the store are pool-independent); a mined transaction that no server serves keeps its request and is
   asked again for good (ZC-3654).
 
+## Changes in .7
+
+- **NU8 (ZIP 280, ZC-4068)**. NU8 activates on testnet at 4,726,000 (11 Dec 2026) and on mainnet at 3,685,000
+  (about 17 Dec 2026), consensus branch ID `0x42E13092`. `.6` used `zcash_protocol` 0.11.0, which knows no NU8: after
+  activation every transaction it signs carries the NU7 branch (nodes reject it, ZIP 244 sighash), a transaction
+  whose header names NU8 cannot be read (its memos stay unread), and the server check (`branchIdForHeight` against
+  `GetLightdInfo.consensusBranchId`) fails. The NU8 releases (`zcash_protocol` 0.12.0, `zcash_primitives` 0.32.0,
+  14 Dec 2026) change the API this tree is written against and no `zcash_client_backend`/`zcash_client_sqlite`
+  release uses them, so `.7` vendors `zcash_protocol` 0.11.0 and `pczt` 0.10.0 (`vendored.txt`) and adds only:
+  - `zcash_protocol`: `NetworkUpgrade::Nu8`, `BranchId::Nu8` (`0x42E13092`, both directions), the two heights,
+    `UPGRADES_IN_ORDER`, and every exhaustive match (`has_sprout` false; Sapling, Orchard true; Orchard revision V3).
+    `LocalNetwork` gets no new field (crates build it with struct literals): NU8 never activates on a local network.
+  - `zcash_primitives` (patch `zcash_primitives-0.31.0-zip2009-nu8.patch`, the `.4` fee patch plus this): NU8
+    suggests v6; v5 and v6 are valid, v4 is not; the default expiry delta stays 120 blocks; Ironwood stays allowed.
+    ZIP 219 (Sapling withdrawal-only from NU8): the builder refuses a transaction whose Sapling outputs exceed its
+    Sapling spends at an NU8 target height (`Error::SaplingPoolDeposit`), instead of signing one that every node
+    rejects.
+  - `pczt`: the Creator maps NU8 to v6 and the Updater accepts it.
+  All values come from the MIT/Apache upstream releases `zcash_protocol` 0.12.0 and `zcash_primitives` 0.32.0.
+- Not covered: v7 transactions (ZIP 248) cannot be read or built; a v7 transaction sent to this wallet by another
+  wallet is not read (its memo stays unread). ZIP 317 revision 3 (fee for transparent inputs from NU8, not consensus)
+  is not applied; the ZChat fee rule is unchanged.
+- Tests: `backend-lib/src/main/rust/nu8_tests.rs` (6: branch at H-1/H/H+1 on both networks and through
+  `parse_network`; the branch ID parses; heights; a v6 transaction built and signed through the PCZT roles at H and
+  H+1 carries `0x42E13092`, expires 120 blocks later and reads back, at H-1 NU7; a transaction with NU8 in its header
+  reads; a Sapling deposit is refused from H). `verify_so.sh`/`so_constants.py` also require the NU7-NU8 branch-ID
+  table, the `Nu6_3Nu7Nu8` name table and both NU8 heights.
+
 ## Rebuild
 
 Needs Linux x86_64, rustup, JDK 17, the Android SDK with NDK 27.0.12077973 (`ANDROID_HOME`), Python 3 and network
@@ -191,7 +219,7 @@ for abi in arm64-v8a armeabi-v7a x86 x86_64; do
   nu7-zchat/build_so.sh "$abi"
   nu7-zchat/verify_so.sh "nu7-zchat/out/$abi/libzcashwalletsdk.so"
 done
-nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.6 /path/to/maven-repo nu7-zchat/out
+nu7-zchat/build_aar.sh 3.0.0-nu7-zchat.7 /path/to/maven-repo nu7-zchat/out
 ```
 
 - `build_so.sh` mirrors the Gradle `cargo {}` block of `backend-lib/build.gradle.kts` (release profile, API 27,
