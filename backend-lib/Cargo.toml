@@ -182,8 +182,13 @@ crate-type = ["staticlib", "cdylib"]
 
 # This crate is its own single-package workspace.
 [workspace]
+exclude = ["vendor"]
 
 [patch.crates-io]
+# 3.0.0-nu7-zchat.30 (ZC-4068): NU8 (ZIP 280) in vendored copies of these three crates; nu7-zchat/vendored.txt.
+zcash_primitives = { path = "vendor/zcash_primitives-0.31.0" }
+zcash_protocol = { path = "vendor/zcash_protocol-0.11.0" }
+pczt = { path = "vendor/pczt-0.10.0" }
 # DO NOT ALTER THIS COMMENT
 #
 # This section is left in place to ensure that development against in-progress

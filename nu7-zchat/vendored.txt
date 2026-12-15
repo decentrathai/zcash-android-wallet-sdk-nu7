@@ -1,0 +1,7 @@
+# Crates vendored under backend-lib/vendor/ and used through [patch.crates-io] in backend-lib/Cargo.toml.
+# <name> <version> <patch file or ->. The SHA-256 of each crates.io .crate (= the Cargo.lock checksum at
+# a99a745e) is in VENDORED-SHA256SUMS. Checked by nu7-zchat/check_vendored.sh: release bytes + this patch.
+# 3.0.0-nu7-zchat.30 (ZC-4068): the .3 tree plus NU8 only; no ZIP 2009 fee rule, no arti 0.48, no full-fetch.
+zcash_primitives 0.31.0 -
+zcash_protocol 0.11.0 -
+pczt 0.10.0 -

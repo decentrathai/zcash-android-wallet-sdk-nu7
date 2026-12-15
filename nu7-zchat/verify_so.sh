@@ -31,6 +31,10 @@ for want in zcash_client_backend-0.25.0 zcash_client_sqlite-0.23.0 zcash_keys-0.
   echo "$crates" | tr ' ' '\n' | grep -qxF -- "$want" || { echo "FAIL: $want not seen (exact)"; fail=1; }
 done
 echo "$crates" | grep -qE -- '-(pre|rc|alpha|beta)' && { echo "FAIL: a pre-release wallet crate is compiled in"; fail=1; }
+# The crates vendored under backend-lib/vendor (vendored.txt; .30 from .4) must come from there, by path and
+# version, and never from the registry: otherwise the [patch.crates-io] entry, and with it NU8, did not apply.
+sources=$(python3 "$HERE/so_sources.py" "$SO") || fail=1
+while IFS= read -r line; do echo "${line#"$SO: "}"; done <<<"$sources"
 git_src=$("$TC/llvm-strings" -n 8 "$SO" | grep -c 'git/checkouts/librustzcash' || true)
 [ "$git_src" = 0 ] || { echo "FAIL: librustzcash sources from a git checkout ($git_src paths)"; fail=1; }
 home_paths=$("$TC/llvm-strings" -n 8 "$SO" | grep -c "$HOME" || true)
