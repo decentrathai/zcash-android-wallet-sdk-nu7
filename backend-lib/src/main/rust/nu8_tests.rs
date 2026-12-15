@@ -847,3 +847,127 @@ fn nu8_digest_fixture() {
         std::fs::write(path, lines).unwrap();
     }
 }
+
+/// .30 (hotfix lane, ZC-4068/ZC-4069): ZChat's fee, donation and Team UAs carry Sapling and
+/// Orchard receivers. Through the wallet layer (`zcash_client_backend` 0.25.0 `propose_transfer`
+/// and `create_proposed_transactions`, sqlite wallet), a wallet that holds Sapling and Orchard
+/// notes pays such a UA through the Ironwood bundle (the Orchard receiver), and the transaction it
+/// builds leaves a Sapling value balance of zero or more, so the NU8 check (ZIP 219,
+/// `SaplingPoolDeposit`) accepts it. The wallet test chain is a `LocalNetwork`, whose NU8 height is
+/// `None` in this build; `zcash_client_backend` 0.25.0 has no NU8 code, so its choices at NU8 are
+/// those at NU7, which this network activates. Small (one pool can pay) and large (both pools
+/// needed) payments, with Sapling and with Orchard as the fallback change pool.
+#[test]
+fn wallet_pays_a_sapling_orchard_ua_without_a_sapling_deposit() {
+    use zcash_client_backend::address::{Address, UnifiedAddress};
+    use zcash_client_backend::data_api::testing::{
+        orchard::OrchardPoolTester, pool::ShieldedPoolTester, sapling::SaplingPoolTester,
+        single_output_change_strategy, AddressType, TestBuilder,
+    };
+    use zcash_client_backend::data_api::wallet::{
+        input_selection::GreedyInputSelector, ConfirmationsPolicy,
+    };
+    use zcash_client_backend::data_api::{Account as _, WalletRead as _};
+    use zcash_client_backend::fees::StandardFeeRule;
+    use zcash_client_backend::wallet::OvkPolicy;
+    use zcash_client_backend::zip321::{Payment, TransactionRequest};
+    use zcash_client_sqlite::testing::db::TestDbFactory;
+    use zcash_client_sqlite::testing::BlockCache;
+    use zcash_primitives::block::BlockHash;
+    use zcash_protocol::local_consensus::LocalNetwork;
+    use zcash_protocol::{PoolType, ShieldedPool};
+
+    let activation = BlockHeight::from_u32(100_000);
+    let network = LocalNetwork {
+        nu6: Some(activation),
+        nu6_1: Some(activation),
+        nu6_2: Some(activation),
+        nu6_3: Some(activation),
+        nu7: Some(activation),
+        ..TestBuilder::<(), ()>::DEFAULT_NETWORK
+    };
+    // The recipient: one UA with a Sapling and an Orchard receiver, from keys the wallet does
+    // not hold (as ZChat's fee, donation and Team addresses).
+    let o_sk = OrchardPoolTester::sk(&[0xcd; 32]);
+    let o_addr = orchard::keys::FullViewingKey::from(&o_sk)
+        .address_at(0u32, orchard::keys::Scope::External);
+    let (_, s_addr) = sapling::zip32::ExtendedSpendingKey::master(&[0xce; 32])
+        .expect("a Sapling master key")
+        .default_address();
+    let ua = UnifiedAddress::from_receivers(Some(o_addr), Some(s_addr), None, None, None)
+        .expect("a [Sapling, Orchard] UA");
+
+    for amount in [200_000u64, 500_000] {
+        for fallback in [ShieldedPool::Sapling, ShieldedPool::Orchard] {
+            let case = format!("{amount} zat, fallback change pool {fallback:?}");
+            let mut st = TestBuilder::new()
+                .with_network(network)
+                .with_data_store_factory(TestDbFactory::default())
+                .with_block_cache(BlockCache::new())
+                .with_account_from_sapling_activation(BlockHash([0; 32]))
+                .build();
+            let account = st.test_account().cloned().expect("a test account");
+            let s_fvk = SaplingPoolTester::test_account_fvk(&st);
+            let o_fvk = OrchardPoolTester::test_account_fvk(&st);
+            let note = Zatoshis::const_from_u64(350_000);
+            st.generate_next_block(&s_fvk, AddressType::DefaultExternal, note);
+            st.generate_next_block(&o_fvk, AddressType::DefaultExternal, note);
+            st.scan_cached_blocks(account.birthday().height(), 2);
+
+            let request = TransactionRequest::new(vec![Payment::without_memo(
+                Address::from(ua.clone()).to_zcash_address(st.network()),
+                Zatoshis::from_u64(amount).unwrap(),
+            )])
+            .unwrap();
+            let change = single_output_change_strategy(StandardFeeRule::Zip317, None, fallback);
+            let proposal = st
+                .propose_transfer(
+                    account.id(),
+                    &GreedyInputSelector::new(),
+                    &change,
+                    request,
+                    ConfirmationsPolicy::MIN,
+                )
+                .unwrap_or_else(|e| panic!("{case}: proposal: {e:?}"));
+            let step = &proposal.steps().head;
+            assert_eq!(
+                step.payment_pools().get(&0),
+                Some(&PoolType::Shielded(ShieldedPool::Ironwood)),
+                "{case}: the payment goes to the Orchard receiver through Ironwood"
+            );
+            for c in step.balance().proposed_change() {
+                assert_ne!(
+                    c.output_pool(),
+                    PoolType::Shielded(ShieldedPool::Sapling),
+                    "{case}: no Sapling change"
+                );
+            }
+            let txids = st
+                .create_proposed_transactions::<Infallible, _, Infallible, _>(
+                    account.usk(),
+                    OvkPolicy::Sender,
+                    &proposal,
+                )
+                .unwrap_or_else(|e| panic!("{case}: build: {e:?}"));
+            assert_eq!(txids.len(), 1, "{case}");
+            let tx = st
+                .wallet()
+                .get_transaction(txids[0])
+                .unwrap()
+                .expect("the built transaction is stored");
+            let sapling_balance = tx
+                .sapling_bundle()
+                .map_or(0, |b| i64::from(*b.value_balance()));
+            assert!(
+                sapling_balance >= 0,
+                "{case}: Sapling value balance {sapling_balance} (ZIP 219 refuses < 0 from NU8)"
+            );
+            assert!(tx.ironwood_bundle().is_some(), "{case}: an Ironwood bundle");
+            if amount > 350_000 {
+                // Neither note pays this alone: the Sapling note is spent and nothing returns
+                // to Sapling, so the balance is the whole Sapling note.
+                assert_eq!(sapling_balance, 350_000, "{case}: the Sapling note leaves Sapling");
+            }
+        }
+    }
+}
