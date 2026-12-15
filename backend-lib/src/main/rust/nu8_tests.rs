@@ -664,6 +664,17 @@ fn orchard_only_and_transparent_only_build_at_nu8_on_both_networks() {
                 );
                 let signing_set = add_transparent_coin(&mut builder, &params, 8);
                 let fee = fee_of(&builder);
+                // .30 review (Fable/GPT): .3's ZIP 317 fee, 5,000 zat per logical action, here
+                // two (one transparent input, one output), at the activation height and the
+                // block before it; a ZIP 2009 build (1,000 per action, .4 to .7) fails here.
+                assert_eq!(fee, 10_000, "{name}net ZIP 317 fee at {h}");
+                let mut before = Builder::new(
+                    params,
+                    BlockHeight::from_u32(h - 1),
+                    standard_config(None, orchard::Anchor::empty_tree()),
+                );
+                add_transparent_coin(&mut before, &params, 8);
+                assert_eq!(fee_of(&before), 10_000, "{name}net ZIP 317 fee at {}", h - 1);
                 builder
                     .add_transparent_output(
                         &TransparentAddress::PublicKeyHash([0; 20]),
@@ -724,6 +735,8 @@ fn pczt_updater_sets_anchors_at_nu8() {
     let (builder, _) = shielding_builder(TestNetwork, TESTNET_NU8, true);
     let res = builder.build_for_pczt(OsRng, &FeeRule::standard()).unwrap();
     let pczt = Creator::build_from_parts(res.pczt_parts).unwrap();
+    // .30 review (Fable/GPT): the PCZT the Updater gets commits to the NU8 branch.
+    assert_eq!(*pczt.global().consensus_branch_id(), NU8, "the PCZT branch at NU8");
     let updater = pczt::roles::updater::Updater::new(pczt)
         .set_orchard_anchor(orchard::Anchor::empty_tree())
         .expect("an Orchard anchor update at NU8")

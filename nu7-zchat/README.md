@@ -69,8 +69,16 @@ can follow NU8 with no other change. The number is `.30`, not `.3.1`, because ap
   (MIT/Apache-2.0); the code is the `.7` patch without its fee-rule part.
 - **Regtest** (`LocalNetwork`): the NU8 height is `None`. Upstream 0.12.0 made `LocalNetwork`'s fields private and
   added an NU8 field; this build keeps the 0.11.0 struct with its public fields, so nothing that builds one breaks.
-- **Tests**: `backend-lib/src/main/rust/nu8_tests.rs` (13 tests; the amounts follow the builder's fee, here ZIP 317)
-  and `branch_ids_around_nu7`, which now ends the NU7 epoch at the NU8 heights.
+- **Tests**: `backend-lib/src/main/rust/nu8_tests.rs` (13 tests; the amounts follow the builder's fee, here ZIP 317,
+  and one test pins that fee at 10,000 zatoshis for a one-input transparent build at the NU8 height and the block
+  before it) and `branch_ids_around_nu7`, which now ends the NU7 epoch at the NU8 heights.
+- **Fees**: the fee rule stays `.3`'s ZIP 317 rule, 5,000 zatoshis per logical action (at least two), before and
+  after NU8. The conventional fee on mainnet has been 1,000 zatoshis per action (ZIP 2009) since height 3,590,000;
+  `.4` to `.7` carry that rule, `.30` does not. ZIP 317 revision 3 is not applied either.
+- **Not in .30**: v7 transactions (ZIP 248) are not read; a v7 header does not parse (ZC-4071). The library exports
+  the JNI functions of `.3` only (`verify_so.sh` counts them and fails on the `.4` to `.7` additions: the
+  `RustFeeRule` functions, the three `TorWalletClient` stream functions, `queueUnreadTransactions` and
+  `decryptAndStoreRequestedTransaction`), so a `.4` to `.7` library cannot pass as `.30`.
 
 ## Rebuild
 

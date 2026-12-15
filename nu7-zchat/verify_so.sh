@@ -4,7 +4,7 @@
 # Prints: LOAD segment alignment (must all be 0x4000 = 16 KB), the network-upgrade names it carries (must include
 # Nu7), the NU7 branch id and testnet activation height (so_constants.py), the wallet-crate versions seen in
 # remapped source paths, the exported JNI functions (must include RustUnifiedEncoding.toRevision0, which the Kotlin
-# layer calls), NEEDED libraries and size. Exit 1 if a must fails.
+# layer calls; from .30 exactly 122 and none of the .4 to .7 additions), NEEDED libraries and size. Exit 1 if a must fails.
 set -u
 SO=${1:?usage: verify_so.sh <so>}
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -49,6 +49,12 @@ jni=$("$TC/llvm-readelf" --dyn-syms -W "$SO" | awk '$4=="FUNC" && $8 ~ /^Java_/ 
 echo "exported JNI functions: $(echo "$jni" | grep -c '^Java_')"
 echo "$jni" | grep -qx 'Java_cash_z_ecc_android_sdk_internal_jni_RustUnifiedEncoding_toRevision0' ||
   { echo "FAIL: RustUnifiedEncoding.toRevision0 is not exported"; fail=1; }
+# .30 (ZC-4068 review): exactly the 122 JNI functions of .3 (the 121 of 3.0.0 and toRevision0; the .3 AAR's four
+# libraries export 122), and none that .4 to .7 added, so a .4 to .7 library cannot pass as .30.
+jni_count=$(echo "$jni" | grep -c '^Java_' || true)
+[ "$jni_count" = 122 ] || { echo "FAIL: $jni_count JNI functions exported, .3 and .30 export 122"; fail=1; }
+later=$(echo "$jni" | grep -E '^Java_cash_z_ecc_android_sdk_internal_(jni_RustFeeRule_|model_TorWalletClient_(openStream|nextStreamMessage|freeStream)$|jni_RustBackend_(queueUnreadTransactions|decryptAndStoreRequestedTransaction)$)' || true)
+[ -z "$later" ] || { echo "FAIL: functions of .4 to .7 are exported: $(echo "$later" | sed 's/^Java_cash_z_ecc_android_sdk_internal_//' | tr '\n' ' ')"; fail=1; }
 echo "NEEDED: $("$TC/llvm-readelf" -dW "$SO" | awk '/NEEDED/{print $NF}' | tr -d '[]' | tr '\n' ' ')"
 echo "size: $(stat -c %s "$SO") bytes; sha256 $(sha256sum "$SO" | cut -c1-16)…"
 exit $fail
