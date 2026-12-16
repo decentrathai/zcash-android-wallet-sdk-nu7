@@ -190,7 +190,9 @@ by accident.
     `LocalNetwork` gets no new field (crates build it with struct literals): NU8 never activates on a local network.
     This is a decision, not an omission: ZChat runs only on mainnet and testnet, the local network is used only by
     the crates' own test fixtures, and a new field would break every `LocalNetwork { .. }` literal in
-    `zcash_client_backend` and `zcash_client_sqlite` (both unvendored). Upstream 0.12.0 made the fields private (with an `nu8` field) for that reason, an API change this tree cannot take.
+    `zcash_client_backend` (vendored here, `vendored.txt`) and `zcash_client_sqlite` (not vendored). Upstream 0.12.0
+  made the fields private (with an `nu8` field) so that a `LocalNetwork` always activates its upgrades in order
+  (its changelog), an API change this tree cannot take.
   - `zcash_primitives` (patch `zcash_primitives-0.31.0-zip2009-nu8.patch`, the `.4` fee patch plus this): NU8
     suggests v6; v5 and v6 are valid, v4 is not; the default expiry delta stays 120 blocks; Ironwood stays allowed.
     ZIP 219 (Sapling withdrawal-only from NU8): the builder refuses a transaction whose Sapling outputs exceed its
@@ -208,13 +210,18 @@ by accident.
   through `Builder::build` (mock provers) and `build_for_pczt` on both networks at H-1/H/H+1 (negative balance
   refused from H, zero and positive always build); Ironwood at H on both paths; a shielded build at H reads back and
   Orchard keeps the NU7 rule (no output to another address); an Orchard spend into Ironwood and a transparent-only
-  build at H on both networks; the PCZT Updater sets Orchard and Ironwood anchors at H and refuses a conflicting one;
-  v5 and v6 are valid at NU8 (a v5 built at H reads back), v4 is refused and a v7 header does not parse; and
+  build at H on both networks; the PCZT Updater gets a PCZT on the NU8 branch, sets Orchard and Ironwood anchors at H
+  and refuses a conflicting one;
+  v5 and v6 are valid at NU8 (a v5 built at H reads back), v4 is refused and a v7 header (ZIP 248 version group `0x8787A320`) does not parse; and
   `nu8_digest_fixture`, whose output the separate `digestcheck` crate (ZChat evidence, upstream `zcash_primitives`
   0.32.0) reads: the txid and the ZIP 244 authorizing-data digest of NU8 v5 and v6 transactions (transparent and
   Ironwood) and of the same bytes with the NU7 branch are equal in the fork and upstream (6/6), and the NU7 header
   changes the txid. `verify_so.sh`/`so_constants.py` also require the NU7-NU8 branch-ID table, the `Nu6_3Nu7Nu8`
-  name table and both NU8 heights.
+  name table and both NU8 heights. One more after the final review, ported from `.30`: through `zcash_client_backend`'s
+  `propose_transfer` and `create_proposed_transactions` with the production selector and change strategy, a wallet
+  holding Sapling and Orchard notes, or Sapling only, pays a [Sapling, Orchard] UA through Ironwood with no Sapling
+  change and a Sapling value balance of zero or more. It runs on a `LocalNetwork` (NU7 active, NU8 never activates
+  there); the testnet phone run closes the NU8-active case.
 
 ## Rebuild
 
@@ -293,8 +300,8 @@ that JVM; the unit-test JVM has a 512 MB heap. No Kotlin daemon is started.
 
 ## Tests
 
-- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 120 pass in six binaries (at 4c2b9a70, two
-  runs on PC2), 14 are ignored (the live-wallet migration tests, which need a real wallet database). The ZIP 2009
+- Rust: `cd backend-lib && cargo +1.92.0 test --locked --all-features`: 121 pass in six binaries (at the publish commit, two
+  runs on the second PC), 14 are ignored (the live-wallet migration tests, which need a real wallet database). The ZIP 2009
   tests are `tests/zip2009_*.rs`; each legacy-override state has its own binary. `cargo clippy --tests --all-features --
   -D warnings -A deprecated` passes (without `-A deprecated` it stops at the deprecated `BLOCKS_PER_HOUR` in
   `migration.rs`); `backend-lib/clippy.toml` forbids the Revision 2 encoders outside `r0.rs`, but clippy reports
