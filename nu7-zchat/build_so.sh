@@ -41,7 +41,9 @@ export "CFLAGS_$T_ENV=$CMAP"
 export "CXXFLAGS_$T_ENV=$CMAP"
 export "CARGO_TARGET_${T_CARGO}_LINKER=$CC_BIN"
 export "CARGO_TARGET_${T_CARGO}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 $REMAP"
-export SOURCE_DATE_EPOCH=$(git -C "$SDK" log -1 --format=%ct -- backend-lib)   # tooling commits do not move it
+# Commits outside backend-lib do not move it; test-only backend-lib commits do, and the .30 libraries came out
+# byte-identical across such a commit (f4544a22 and 3a901b67), so it does not reach the library bytes.
+export SOURCE_DATE_EPOCH=$(git -C "$SDK" log -1 --format=%ct -- backend-lib)
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 
 # The vendored crates must be their crates.io releases plus their committed patches, nothing else (.30, from .4).

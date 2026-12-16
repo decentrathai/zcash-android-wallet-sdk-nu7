@@ -6,8 +6,9 @@
 # Built on 15 Dec 2026 on PC2 (W-407; distro zchat-build, Rust 1.92.0, NDK 27.0.12077973, JDK 17.0.20.1): verify_so
 # PASS on each library (122 JNI functions, none of .4-.7); build_aar.sh ran both unit-test tasks green. The
 # lightwallet-client and zcash-android-sdk-incubator .aar and -sources.jar and the zcash-android-backend -sources.jar
-# are byte-identical to .3's. The commits after f4544a22 change only cfg(test) code and this file; the second build
-# (at the commit that records these lines: libraries + publish_central.sh --dry-run) is in the lane log.
+# are byte-identical to .3's. The commits after f4544a22 change only cfg(test) code, scripts, docs and this file.
+# The second clean build (at 3a901b67, which records these lines) gave the same 4 libraries, 16 files and 4 packaged
+# libraries; publish_central.sh --dry-run at the tag commit matched all 16 files (the lane log has both).
 # build_so.sh output (before stripping):
 95813d92572f205f24156048b5ac42ab63947241de2c4337727b4f8afe458118  out/arm64-v8a/libzcashwalletsdk.so
 b7ee1993f9186c44304d6e58fa265c1c390af48eb33f7f44edc33a340b666c10  out/armeabi-v7a/libzcashwalletsdk.so

@@ -69,9 +69,14 @@ can follow NU8 with no other change. The number is `.30`, not `.3.1`, because ap
   (MIT/Apache-2.0); the code is the `.7` patch without its fee-rule part.
 - **Regtest** (`LocalNetwork`): the NU8 height is `None`. Upstream 0.12.0 made `LocalNetwork`'s fields private and
   added an NU8 field; this build keeps the 0.11.0 struct with its public fields, so nothing that builds one breaks.
-- **Tests**: `backend-lib/src/main/rust/nu8_tests.rs` (13 tests; the amounts follow the builder's fee, here ZIP 317,
+- **Tests**: `backend-lib/src/main/rust/nu8_tests.rs` (14 tests; the amounts follow the builder's fee, here ZIP 317,
   and one test pins that fee at 10,000 zatoshis for a one-input transparent build at the NU8 height and the block
-  before it) and `branch_ids_around_nu7`, which now ends the NU7 epoch at the NU8 heights.
+  before it) and `branch_ids_around_nu7`, which now ends the NU7 epoch at the NU8 heights. One of the 14 is a
+  wallet-level test: through `zcash_client_backend`'s `propose_transfer` and `create_proposed_transactions` with the
+  production selector and change strategy, a wallet holding Sapling and Orchard notes, or Sapling only, pays a
+  [Sapling, Orchard] UA through Ironwood with a Sapling value balance of zero or more. It runs on a `LocalNetwork`
+  with NU7 active, because that network has no NU8 height in this build; `zcash_client_backend` 0.25.0 has no NU8
+  code, so its routing at NU8 is the same. The NU8-active case is closed by the testnet run on a phone.
 - **Fees**: the fee rule stays `.3`'s ZIP 317 rule, 5,000 zatoshis per logical action (at least two), before and
   after NU8. The conventional fee on mainnet has been 1,000 zatoshis per action (ZIP 2009) since height 3,590,000;
   `.4` to `.7` carry that rule, `.30` does not. ZIP 317 revision 3 is not applied either.

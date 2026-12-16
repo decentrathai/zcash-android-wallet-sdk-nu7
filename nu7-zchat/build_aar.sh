@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # build_aar.sh <version> <maven-repo-dir> <so-dir> [gradle task ...] — build the four SDK artifacts from source and
 # publish them into a local Maven repository directory (the artifacts are not signed). It never uploads by itself;
-# publish_central.sh passes the Maven Central tasks, signed, for the one public upload.
+# publish_central.sh calls it (without credentials) and uploads the files it built; from .30 the Gradle build refuses
+# its own Maven Central tasks (ZC-4084).
 #
 # Without tasks, one Gradle run publishes lightwallet-client, zcash-android-backend, zcash-android-sdk and
 # zcash-android-sdk-incubator (.aar, .pom, .module and the sources jar of each) and runs the unit tests of
@@ -84,8 +85,8 @@ echo "build_aar: version=$VERSION $HEAD_LINE java=$JAVA_VERSION jvmargs=$JVMARGS
   -x cargoBuild -x cargoBuildArm -x cargoBuildArm64 -x cargoBuildX86 -x cargoBuildX86_64 \
   ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} "${TASKS[@]}"
 
-# Maven Central tasks stage into build/publish/staging, not into $REPO: publish_central.sh checks that staging
-# directory itself, so the local-repository listing below does not apply.
+# Maven Central tasks: from .30 the Gradle build refuses them before anything runs (ZC-4084), so this branch is
+# never reached; it stays for builds of older commits, whose Central tasks staged into build/publish/staging.
 case " ${TASKS[*]} " in *MavenCentral*) echo "build_aar: Maven Central tasks done (no local repository listing)"; exit 0 ;; esac
 
 # The repository is complete when each artifact has exactly its four files; the listing covers those sixteen.
